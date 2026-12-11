@@ -23,6 +23,11 @@ class TikTokAPI:
     # 🚨 Without it, a silent tikrec held every poll at once and released them
     # together: 99 stuck monitors and a WAF burst on 2026-12-11.
     TIKREC_TIMEOUT = (5, 10)
+    # (connect, read) for the live-page scrape: a whole HTML page, and on
+    # curl_cffi the pair is one limit on the whole call (connect + read), so
+    # the session default would cut it at 30 s. Before these limits curl_cffi
+    # gave it 30 s total; this gives 50. A cut page reads as LIVE_RESTRICTION.
+    PAGE_TIMEOUT = (10, 40)
 
     def __init__(self, proxy, cookies, *, events_file=None, user=None):
         self.BASE_URL = "https://www.tiktok.com"
@@ -442,7 +447,7 @@ class TikTokAPI:
         """
         try:
             live_page_url = f"{self.BASE_URL}/@{user}/live"
-            response = self.http_client.get(live_page_url)
+            response = self.http_client.get(live_page_url, timeout=self.PAGE_TIMEOUT)
             content = response.text
 
             flv_matches = re.findall(r'https?://[^\s"\'<>]+\.flv[^\s"\'<>]*', content)

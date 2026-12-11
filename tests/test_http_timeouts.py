@@ -26,6 +26,7 @@ old code fails the test instead of hanging the suite.
 
 import threading
 import time
+from unittest.mock import Mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -139,19 +140,44 @@ def test_silent_tikrec_falls_back_to_the_direct_endpoint(monkeypatch, server, te
 
 
 def test_worst_case_poll_fits_well_inside_the_stuck_budget():
-    """One poll can make 1 tikrec call and 11 TikTok calls: the signed fetch,
-    the direct fallback, room/info, check_alive, then get_live_url's room/info
-    and page scrape — and the owner-session retry repeats the TikTok part. The
-    first version counted 3 and claimed a margin it did not have (review
-    round 1). Half the budget leaves room for a second resolved address."""
-    tiktok_calls = 11
-    worst = sum(TikTokAPI.TIKREC_TIMEOUT) + tiktok_calls * sum(HttpClient.DEFAULT_TIMEOUT)
-    assert worst < TikTokRecorder.POLL_BUDGET_S / 2, worst
+    """One poll can make 1 tikrec call, 9 TikTok API calls and 2 live-page
+    fetches: the signed fetch, the direct fallback, room/info, check_alive,
+    then get_live_url's room/info and page scrape — and the owner-session retry
+    repeats the TikTok part. Each term takes its full limit. The first version
+    counted 3 calls (review round 1). A quarter of the budget stays free for a
+    second resolved address and the supervisor's 5 s pass."""
+    worst = (
+        sum(TikTokAPI.TIKREC_TIMEOUT)
+        + 9 * sum(HttpClient.DEFAULT_TIMEOUT)
+        + 2 * sum(TikTokAPI.PAGE_TIMEOUT)
+    )
+    assert worst < 0.75 * TikTokRecorder.POLL_BUDGET_S, worst
 
 
 def test_the_limits_do_not_cut_normal_answers():
     """Measured on prod, 7 days to 2026-12-11: TikTok's endpoints p99.9 ≤ 5.6 s,
     tikrec p99 43.5 s. TikTok's read limit stays above 5.6 s × 3; tikrec's is
-    short on purpose (a slow tikrec costs a fallback, not a lost poll)."""
+    short on purpose (a slow tikrec costs a fallback, not a lost poll).
+    Connect was cut to 5 s in round 1 with no measurement (review round 2):
+    Linux resends a lost SYN at 1, 3 and 7 s, so 5 s allows only two."""
+    assert HttpClient.DEFAULT_TIMEOUT[0] >= 10
     assert HttpClient.DEFAULT_TIMEOUT[1] >= 17
     assert TikTokAPI.TIKREC_TIMEOUT[1] >= 5
+
+
+def test_live_page_fetch_has_its_own_longer_limit():
+    """The page scrape downloads a whole HTML page. On curl_cffi a (connect,
+    read) pair is ONE limit on the whole call (TIMEOUT_MS = connect + read), so
+    the session default would cut a slow page at 30 s; before this branch
+    curl_cffi's own default was 30 s total. The page is not in request_log, so
+    no measurement backs a shorter one (review round 2). A cut page is
+    swallowed into None and the poll reads LIVE_RESTRICTION: a missed live."""
+    api = TikTokAPI.__new__(TikTokAPI)
+    api.BASE_URL = "https://www.tiktok.com"
+    api.http_client = Mock()
+    api.http_client.get.return_value = Mock(text="")
+
+    api._get_stream_url_from_page("someone")
+
+    assert api.http_client.get.call_args.kwargs.get("timeout") == TikTokAPI.PAGE_TIMEOUT
+    assert sum(TikTokAPI.PAGE_TIMEOUT) >= 45
