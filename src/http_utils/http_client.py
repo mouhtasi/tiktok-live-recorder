@@ -26,10 +26,17 @@ class _TimedSession(requests.Session):
 
 class HttpClient:
     # (connect, read) for every request that sets none. TikTok's endpoints
-    # answered in ≤ 5.6 s at p99.9 over 7 days (tiktak prod, to 2026-12-11), so
-    # 30 s cuts almost nothing; a poll of four calls stays far inside the 600 s
-    # stuck budget (POLL_BUDGET_S). tests/test_http_timeouts.py holds both.
-    DEFAULT_TIMEOUT = (10, 30)
+    # answered in ≤ 5.6 s at p99.9 over 7 days (tiktak prod, to 2026-12-11),
+    # so 20 s cuts almost nothing. A poll makes up to 1 tikrec + 11 TikTok calls
+    # (the owner-session retry repeats the chain), so 15 + 11 × 25 = 290 s
+    # stays inside half the 600 s stuck budget (POLL_BUDGET_S).
+    # tests/test_http_timeouts.py holds both claims.
+    # 🚨 Known gaps (review, 2026-12-11), left to §94's stuck guard: on the
+    # requests path the read limit is per socket read, so a server that sends
+    # a byte every few seconds is never cut; and urllib3 spends the connect
+    # limit once per resolved address. Neither is the 12-11 failure, and
+    # neither holds every monitor at once the way a silent tikrec did.
+    DEFAULT_TIMEOUT = (5, 20)
 
     def __init__(self, proxy=None, cookies=None):
         self.req = None

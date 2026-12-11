@@ -139,17 +139,19 @@ def test_silent_tikrec_falls_back_to_the_direct_endpoint(monkeypatch, server, te
 
 
 def test_worst_case_poll_fits_well_inside_the_stuck_budget():
-    """One poll: tikrec, then up to three TikTok calls (signed fetch or direct,
-    room/info, check_alive). Each may use its full connect + read limit. Half
-    the budget leaves room for a read limit that restarts on a slow trickle."""
-    tiktok = sum(HttpClient.DEFAULT_TIMEOUT)
-    worst = sum(TikTokAPI.TIKREC_TIMEOUT) + 3 * tiktok
+    """One poll can make 1 tikrec call and 11 TikTok calls: the signed fetch,
+    the direct fallback, room/info, check_alive, then get_live_url's room/info
+    and page scrape — and the owner-session retry repeats the TikTok part. The
+    first version counted 3 and claimed a margin it did not have (review
+    round 1). Half the budget leaves room for a second resolved address."""
+    tiktok_calls = 11
+    worst = sum(TikTokAPI.TIKREC_TIMEOUT) + tiktok_calls * sum(HttpClient.DEFAULT_TIMEOUT)
     assert worst < TikTokRecorder.POLL_BUDGET_S / 2, worst
 
 
 def test_the_limits_do_not_cut_normal_answers():
     """Measured on prod, 7 days to 2026-12-11: TikTok's endpoints p99.9 ≤ 5.6 s,
-    tikrec p99 43.5 s. TikTok's read limit stays above 5.6 s × 5; tikrec's is
+    tikrec p99 43.5 s. TikTok's read limit stays above 5.6 s × 3; tikrec's is
     short on purpose (a slow tikrec costs a fallback, not a lost poll)."""
-    assert HttpClient.DEFAULT_TIMEOUT[1] >= 28
+    assert HttpClient.DEFAULT_TIMEOUT[1] >= 17
     assert TikTokAPI.TIKREC_TIMEOUT[1] >= 5
