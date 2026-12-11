@@ -5,7 +5,32 @@ from utils.logger_manager import logger
 from utils.utils import is_termux
 
 
+class _TimedSession(requests.Session):
+    """A requests session with a default (connect, read) timeout.
+
+    🚨 Plain requests has NO default timeout: a silent server holds the call
+    forever. On Debian, is_termux() is True (no ID_LIKE), so this is the
+    session every monitor used on tiktak's prod. On 2026-12-11 tikrec.com went
+    silent, calls hung up to 334 s, and §94's guard ended 99 monitors as stuck.
+    A caller's own `timeout=` still wins (the live stream sets its own).
+    """
+
+    def __init__(self, timeout):
+        super().__init__()
+        self.default_timeout = timeout
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", self.default_timeout)
+        return super().request(method, url, **kwargs)
+
+
 class HttpClient:
+    # (connect, read) for every request that sets none. TikTok's endpoints
+    # answered in ≤ 5.6 s at p99.9 over 7 days (tiktak prod, to 2026-12-11), so
+    # 30 s cuts almost nothing; a poll of four calls stays far inside the 600 s
+    # stuck budget (POLL_BUDGET_S). tests/test_http_timeouts.py holds both.
+    DEFAULT_TIMEOUT = (10, 30)
+
     def __init__(self, proxy=None, cookies=None):
         self.req = None
         self.req_stream = requests
@@ -32,7 +57,7 @@ class HttpClient:
         self.configure_session()
 
     def configure_session(self) -> None:
-        self.req_stream = requests.Session()
+        self.req_stream = _TimedSession(self.DEFAULT_TIMEOUT)
 
         if is_termux():
             self.req = self.req_stream
@@ -43,6 +68,7 @@ class HttpClient:
                 impersonate="chrome136",
                 http_version="v1",
                 curl_options={CurlOpt.SSLVERSION: CurlSslVersion.TLSv1_2},
+                timeout=self.DEFAULT_TIMEOUT,
             )
 
         self.req.headers.update(self.headers)

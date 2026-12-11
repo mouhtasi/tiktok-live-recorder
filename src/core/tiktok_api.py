@@ -16,6 +16,14 @@ from utils.custom_exceptions import (
 
 
 class TikTokAPI:
+    # (connect, read) for tikrec's signing call: shorter than the session's
+    # default on purpose. tikrec is optional — a slow one costs a fallback to
+    # the direct endpoint, not a lost poll. Its p99 was 43.5 s over 7 days
+    # (tiktak prod, to 2026-12-11), so about 1.25 % of calls now fall back.
+    # 🚨 Without it, a silent tikrec held every poll at once and released them
+    # together: 99 stuck monitors and a WAF burst on 2026-12-11.
+    TIKREC_TIMEOUT = (5, 10)
+
     def __init__(self, proxy, cookies, *, events_file=None, user=None):
         self.BASE_URL = "https://www.tiktok.com"
         self.WEBCAST_URL = "https://webcast.tiktok.com"
@@ -242,6 +250,7 @@ class TikTokAPI:
                 "tikrec/sign",
                 subsystem="recorder-tikrec",
                 params={"unique_id": user},
+                timeout=self.TIKREC_TIMEOUT,
             )
             response.raise_for_status()
         except Exception as e:
