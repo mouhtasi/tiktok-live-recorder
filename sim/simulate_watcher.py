@@ -325,9 +325,13 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
     intervals = {u: s for u, s in data.intervals.items()}
     p_noroom = dict(data.p_noroom)
     if sc.extra_cold:
-        cold = sorted(u for u, s in intervals.items() if s > params.hot_max_s)
-        for i, u in enumerate(rng.sample(cold, sc.extra_cold)):
-            intervals[f"extra{i}"] = intervals[u]
+        # New accounts join the cold tier (20 min); each borrows the "no room
+        # id" odds of a random existing account. Sampled with replacement, so a
+        # watch-list with few or no cold rows still works (review round 3).
+        pool = sorted(intervals)
+        for i in range(sc.extra_cold):
+            u = rng.choice(pool)
+            intervals[f"extra{i}"] = 1200.0
             p_noroom[f"extra{i}"] = p_noroom.get(u, 1.0)
     lats = [c[4] for c in data.calls if c[2] == "200" and c[4] > 0] or [1.0]
     if sc.force_block:
@@ -440,7 +444,7 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
                     res.starts.append((now, u, now - w[0]))
                 heapq.heappush(events, (max(now, w[1]) + 30, next(seq), "end", u, -1))
             elif isinstance(act, SaveBreaker):
-                saved = ((act.paused_until, act.step, act.open_since)
+                saved = ((act.paused_until, act.step, act.open_since, act.red_sent)
                          if act.paused_until else None)
                 if act.paused_until and open_at is None:
                     open_at = now

@@ -487,8 +487,8 @@ def test_an_unknown_outcome_raises_and_changes_nothing():
 
 def test_a_restart_keeps_the_time_the_breaker_opened():
     # Each restart set open_since = now, so a watcher crashing every 20 min
-    # under a long block never went red. Red waits for one refused probe
-    # after the restart (round 2), then counts from the saved open time.
+    # under a long block never went red. A restart within resume_s of the
+    # saved pause's end counts red from the saved open time.
     core = Core(Params(), now=10_000.0, saved_breaker=(10_030.0, 2, 10_000.0 - 3000))
     core.step(10_000.0, Watchlist({"h1": HOT}))
     core.step(10_000.0, Recording(frozenset()))
@@ -509,3 +509,57 @@ def test_a_block_that_ended_while_the_watcher_was_down_raises_no_alarm():
     assert probe.probe and not [a for a in acts if isinstance(a, Warn)]
     acts = core.step(50_003.0, Answer(probe.call_id, "no_room"))
     assert not [a for a in acts if isinstance(a, Warn)]
+
+
+# --- review round 3: one rule for a restored breaker -------------------------
+# Round 2's gate (red only after a refused probe) made three new faults; it
+# is gone. A restart within `resume_s` of the saved pause's end keeps the
+# saved open time (a crash loop under one block); a later one starts afresh.
+
+
+def test_after_a_long_stop_a_new_block_starts_its_own_red_timer():
+    core = Core(Params(), now=50_000.0, saved_breaker=(14_000.0, 3, 14_000.0, False))
+    core.step(50_000.0, Watchlist({"h1": HOT}))
+    core.step(50_000.0, Recording(frozenset()))
+    (probe,) = calls(core.step(50_002.5, Tick()))
+    core.step(50_003.0, Answer(probe.call_id, "refused"))
+    acts = core.step(50_100.0, Tick())
+    assert not [a for a in acts if isinstance(a, Warn)]
+
+
+def test_probes_that_only_error_after_a_restart_still_go_red():
+    core = Core(Params(), now=10_000.0, saved_breaker=(10_030.0, 2, 10_000.0 - 3000, False))
+    core.step(10_000.0, Watchlist({"h1": HOT}))
+    core.step(10_000.0, Recording(frozenset()))
+    now, warned = 10_000.0, []
+    while now < 10_700.0:
+        now = core.next_wake(now)
+        acts = core.step(now, Tick())
+        warned += [a.code for a in acts if isinstance(a, Warn)]
+        for c in calls(acts):
+            core.step(now, Answer(c.call_id, "error"))
+    assert warned == ["breaker_red"]
+
+
+def test_a_red_sent_before_a_restart_still_gets_its_closed_message():
+    core = Core(Params(), now=10_000.0, saved_breaker=(10_030.0, 2, 5_000.0, True))
+    core.step(10_000.0, Watchlist({"h1": HOT}))
+    core.step(10_000.0, Recording(frozenset()))
+    acts = core.step(10_030.0, Tick())
+    assert not [a for a in acts if isinstance(a, Warn)], "red re-sent"
+    (probe,) = calls(acts)
+    acts = core.step(10_031.0, Answer(probe.call_id, "no_room"))
+    assert [a.code for a in acts if isinstance(a, Warn)] == ["breaker_closed"]
+
+
+def test_save_breaker_carries_the_red_flag():
+    core = make({f"h{i}": HOT for i in range(3)})
+    (c,) = calls(core.step(2.5, Tick()))
+    core.step(2.5, Answer(c.call_id, "refused"))
+    now, saves = 2.5, []
+    while now < 3700:
+        now = core.next_wake(now)
+        for p in calls(core.step(now, Tick())):
+            saves += [a for a in core.step(now, Answer(p.call_id, "refused"))
+                      if isinstance(a, SaveBreaker)]
+    assert not saves[0].red_sent and saves[-1].red_sent

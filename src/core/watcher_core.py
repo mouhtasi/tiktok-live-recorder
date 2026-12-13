@@ -71,6 +71,7 @@ class Params:
     workers: int = 4
     hot_max_s: float = 300.0  # an interval this short or shorter is "hot"
     blind_after: float = 3.0  # intervals with no clean answer → blind
+    resume_s: float = 900.0  # a restart this soon after the saved pause keeps its open time
     # Switches, each tested ABAB against itself off (experiments 2 and 3).
     pacer: bool = True
     breaker: bool = True
@@ -146,6 +147,7 @@ class SaveBreaker:
     # When the breaker opened. Saved so a restart keeps the red timer: a
     # watcher crashing every 20 min under a long block must still go red.
     open_since: float | None = None
+    red_sent: bool = False  # saved, so a restart still sends "breaker_closed"
 
 
 # --- state -----------------------------------------------------------------
@@ -202,17 +204,23 @@ class Core:
         self.open_since = 0.0
         self.probe_out = False
         self.red_warned = False
-        # False after a restart until a probe is refused: a saved open time
-        # from a block that ended while the watcher was down must not page.
-        self.red_armed = True
         if saved_breaker is not None and saved_breaker[0] is not None:
             until, step = saved_breaker[:2]
             since = saved_breaker[2] if len(saved_breaker) > 2 else None
+            # A red sent before the restart still gets its "closed" message.
+            self.red_warned = bool(saved_breaker[3]) if len(saved_breaker) > 3 else False
             self.paused_until = max(now, min(until, now + params.ceiling_s))
             self.step_n = max(0, int(step))
-            # never in the future: a clock jump must not postpone red
-            self.open_since = now if since is None else min(since, now)
-            self.red_armed = False
+            # A restart within resume_s of the saved pause's end continues the
+            # same open period: a watcher crash-looping under one block must
+            # still go red. A later restart starts afresh, so a block that
+            # ended while the watcher was down cannot page for a new one
+            # (review rounds 2 and 3). Never in the future: a clock jump must
+            # not postpone red.
+            if since is None or now - until > params.resume_s:
+                self.open_since = now
+            else:
+                self.open_since = min(since, now)
         # tikrec breaker (rule 5)
         self.direct_until = float("-inf")
         self.lost: deque = deque()
@@ -300,11 +308,12 @@ class Core:
         out = []
         if not self.ready:
             return out
-        if (self.paused_until is not None and self.red_armed and not self.red_warned
+        if (self.paused_until is not None and not self.red_warned
                 and now - self.open_since >= self.p.red_after_s):
             self.red_warned = True
             out.append(Warn("breaker_red",
                             f"api-live paused for {now - self.open_since:.0f} s"))
+            out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since, True))
         while True:
             if len(self.flights) >= self.p.workers or self.probe_out:
                 return out
@@ -353,16 +362,14 @@ class Core:
         if o == "refused" and self.p.breaker:
             if f.probe:
                 self.step_n += 1
-                self.red_armed = True
                 pause = min(self.p.pause_s * 2 ** self.step_n, self.p.ceiling_s)
                 self.paused_until = now + pause
-                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
+                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since, self.red_warned))
             elif self.paused_until is None:
                 self.step_n = 0
                 self.paused_until = now + self.p.pause_s
                 self.open_since = now
-                self.red_armed = True
-                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
+                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since, self.red_warned))
         elif o in ("room", "no_room", "login_wall") and f.probe:
             if self.red_warned:
                 out.append(Warn("breaker_closed",
