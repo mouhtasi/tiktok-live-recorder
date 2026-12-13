@@ -11,6 +11,7 @@ from requests import RequestException
 
 from core.supervisor import (
     BLIND_ERROR, BLIND_LOGIN_REQUIRED, BLIND_NO_ANSWER, BLIND_WAF, read_watchlist_entries,
+    read_watchlist_switches,
 )
 from core.tiktok_api import TikTokAPI
 from utils.logger_manager import logger
@@ -42,7 +43,14 @@ from utils.enums import Mode, Error, TimeOut, TikTokError
 # for up to 21 hours. The limit is a rate over minutes, not a burst over seconds.
 # The stagger now only spreads the FIRST poll; every later poll waits for the
 # account's own wall-clock slot (_recheck_delay_s), which covers the interval.
-INITIAL_POLL_JITTER_MAX_S = 300
+#
+# tiktak §150 (2026-12-13): 300 → 600 s (the user agreed 2026-11-28). The 11-28
+# restart's 5-minute volley drew 63 signed 403s and left 50 accounts briefly
+# blind. Replayed on 12-12's curve: 300 s peaks at 29 calls per 30 s (~26 %
+# refused), 600 s at 16 (~15 %). Only the 20-minute tier gets the full 600 s;
+# the hot tier's spread is its 5-minute interval, as before. NOT measured
+# against TikTok's limit: count the 403s at the first restart after it.
+INITIAL_POLL_JITTER_MAX_S = 600
 
 
 class TikTokRecorder:
@@ -83,6 +91,13 @@ class TikTokRecorder:
         self._deadline = getattr(config, "deadline", None)
         self._blind = getattr(config, "blind", None)
         self._fleet_session = getattr(config, "fleet_session", None)
+        # tiktak §150, the cut. "Previous answer had a room id" starts unknown,
+        # read as no, so the first poll after a start makes no direct call
+        # (127 never-room accounts would add one each to the start-up volley).
+        # The 6-h timer is seeded at a random point of its window, so a restart
+        # does not line up 202 timers to fire together 6 h later.
+        self._prev_had_room = False
+        self._last_direct = time.monotonic() - random.uniform(0, self.DIRECT_TIMER_S)
 
     # §94 — how long each kind of work may take before the supervisor may call
     # this monitor stuck. Generous on purpose: ending a working monitor costs a
@@ -110,6 +125,13 @@ class TikTokRecorder:
     # covers several at once and caps an event that hits every monitor.
     FLEET_SESSION_RETRY_BUDGET = 6
     FLEET_SESSION_RETRY_WINDOW_S = 600
+    # §150: how long a monitor waits for the fleet lock before it fails open. A
+    # process killed while holding it never releases it.
+    FLEET_LOCK_TIMEOUT_S = 2
+    # §150, the cut: one direct lookup per account per this many seconds even
+    # when the cut skips it — the only check, until Plan A's tikrec breaker,
+    # that catches a signer that answers "no room id" for everybody (§30).
+    DIRECT_TIMER_S = 6 * 3600
     # §104 — pause after a stream pass that ended with zero bytes: 2, 4, 8, 16,
     # then 30 s. A pass that wrote bytes reconnects at once and resets it.
     EMPTY_PASS_BACKOFF_START_S = 2
@@ -240,6 +262,49 @@ class TikTokRecorder:
             f"{'polling with' if entry.session else 'no longer using'} the owner's session"
         )
 
+    def _liveness_level(self) -> int:
+        """The fleet's `#@ liveness <level>` switch (tiktak §150): 0 = today,
+        1 = the direct-lookup cut. Anything unusable is 0: no instruction means
+        today's behaviour, never the cut."""
+        if not self.watchlist_path:
+            return 0
+        try:
+            level = int(read_watchlist_switches(self.watchlist_path).get("liveness", 0))
+        except (OSError, ValueError):
+            return 0
+        return level if level > 0 else 0
+
+    def _direct_after_no_room(self) -> bool:
+        """Whether a signed "no room id" earns a direct lookup (§150 rule 6).
+
+        Level 0: always, as since §30. Level 1: only if this account's previous
+        answer had a room id (a one-poll miss), or its 6-h timer is due. The
+        timer is restamped on every direct call this allows.
+        """
+        if self._liveness_level() < 1:
+            return True
+        now = time.monotonic()
+        if getattr(self, "_prev_had_room", False):
+            why = "its previous answer had one"
+        elif now - getattr(self, "_last_direct", now) >= self.DIRECT_TIMER_S:
+            why = "its 6-h direct check is due"
+        else:
+            logger.debug(f"@{self.user}: no room id; direct lookup skipped (§150 cut)")
+            return False
+        logger.info(f"@{self.user}: no signed room id; direct lookup because {why}")
+        self._last_direct = now
+        return True
+
+    def _resolve_room_id(self) -> str | None:
+        """Resolve this account's room id through the cut, and remember whether
+        the answer had one. A raised error (a refusal) is no answer, so it
+        leaves "previous" as it was."""
+        room_id = self.tiktok.get_room_id_from_user(
+            self.user, go_direct=self._direct_after_no_room
+        )
+        self._prev_had_room = bool(room_id)
+        return room_id
+
     def _poll_interval_minutes(self) -> int:
         """This monitor's recheck interval, re-read from the watch-list (§58).
 
@@ -364,7 +429,7 @@ class TikTokRecorder:
                 self.user = self.tiktok.get_user_from_room_id(self.room_id)
 
             if not self.room_id:
-                self.room_id = self.tiktok.get_room_id_from_user(self.user)
+                self.room_id = self._resolve_room_id()
 
             logger.info(f"USERNAME: {self.user}" + ("\n" if not self.room_id else ""))
             if self.room_id:
@@ -591,7 +656,17 @@ class TikTokRecorder:
         if fleet is None:
             return True
         try:
-            with fleet.get_lock():
+            lock = fleet.get_lock()
+            # 🚨 §150: never a bare `with lock:`. A monitor killed while holding
+            # it (§94's stuck kill, an OOM kill) leaves it taken for good, and
+            # every later login-walled live would hang its monitor here.
+            if not lock.acquire(timeout=self.FLEET_LOCK_TIMEOUT_S):
+                logger.warning(
+                    f"[!] @{self.user}: the fleet session lock is stuck — "
+                    "skipping the fleet cap for this retry"
+                )
+                return True
+            try:
                 now = time.time()
                 if now - fleet[0] >= self.FLEET_SESSION_RETRY_WINDOW_S:
                     fleet[0], fleet[1] = now, 0
@@ -599,6 +674,8 @@ class TikTokRecorder:
                     return False
                 fleet[1] += 1
                 return True
+            finally:
+                lock.release()
         except Exception:
             return True
 
@@ -700,7 +777,7 @@ class TikTokRecorder:
                     self._setup()
                     setup_done = True
                 else:
-                    self.room_id = self.tiktok.get_room_id_from_user(self.user)
+                    self.room_id = self._resolve_room_id()
 
                 self._record_if_live()
                 self._note_poll(None)

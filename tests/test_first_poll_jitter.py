@@ -122,7 +122,7 @@ def test_the_first_wait_never_exceeds_the_cap(tmp_path):
         waits = _waits_during_one_pass(_make_recorder(tmp_path, interval=60))
         assert 0 <= waits[0] <= INITIAL_POLL_JITTER_MAX_S, waits[0]
 
-    assert INITIAL_POLL_JITTER_MAX_S == 300
+    assert INITIAL_POLL_JITTER_MAX_S == 600
 
 
 def test_the_first_wait_never_exceeds_the_poll_interval(tmp_path):

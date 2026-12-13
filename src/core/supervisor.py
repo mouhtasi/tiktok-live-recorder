@@ -163,6 +163,26 @@ def read_watchlist_entries(path) -> list[WatchEntry]:
     return entries
 
 
+SWITCH_PREFIX = "#@"
+
+
+def read_watchlist_switches(path) -> dict[str, str]:
+    """The watch-list's fleet switches: `#@ <key> <value>` lines.
+
+    tiktak §150: `#@ liveness <level>` turns the direct-lookup cut on per UTC
+    hour for an ABAB experiment, with no restart. A switch line starts with `#`,
+    so read_watchlist_entries() — and every older fork — skips it as a comment.
+    A line without both a key and a value is ignored; the first one for a key
+    wins. Raises what read_text() raises; the caller decides what that means.
+    """
+    switches: dict[str, str] = {}
+    for line in Path(path).read_text().splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 3 and parts[0] == SWITCH_PREFIX:
+            switches.setdefault(parts[1], parts[2])
+    return switches
+
+
 def read_watchlist(path) -> list[str]:
     """The watch-list as plain usernames.
 

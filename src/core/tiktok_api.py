@@ -340,7 +340,7 @@ class TikTokAPI:
 
         return (data.get("data") or {}).get("user", {}).get("roomId")
 
-    def get_room_id_from_user(self, user: str) -> str | None:
+    def get_room_id_from_user(self, user: str, go_direct=None) -> str | None:
         """Given a username, get the room_id.
 
         Primary path is the tikrec signing service. tikrec is a free third-party
@@ -355,11 +355,20 @@ class TikTokAPI:
         that calls eulerstream with an empty API key and answers HTTP 401
         ("requires the Webcast Premium add-on"), so as a fallback it is a no-op
         that would leave us blind exactly when tikrec is down.
+
+        tiktak §150 (the cut): `go_direct`, when given, is asked only after a
+        signed answer with no roomId, and False skips the direct call. That
+        answer is the normal one for an account that has never streamed, and
+        the direct call after it was 27–30 % of all api-live calls while TikTok
+        refused ~19 % of them. A tikrec failure is never asked: it still goes
+        direct (§30).
         """
         try:
             room_id = self._signed_get_room_id_from_user(user)
             if room_id:
                 return room_id
+            if go_direct is not None and not go_direct():
+                return None
             reason = "tikrec resolved no roomId for this user"
         except TikRecUnavailableError as e:
             reason = str(e)

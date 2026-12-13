@@ -182,7 +182,7 @@ def test_a_recovering_setup_goes_on_to_record():
     # test's mocking rather than of the behaviour under test.
     calls = {"n": 0}
 
-    def flaky(_user):
+    def flaky(_user, **_kw):
         calls["n"] += 1
         if calls["n"] == 1:
             raise UserLiveError("Your IP is blocked by TikTok WAF.")
@@ -213,7 +213,7 @@ def test_setup_failure_waits_before_retrying():
     # Fail twice, then break out so the assertions can run.
     calls = {"n": 0}
 
-    def always_waf(_user):
+    def always_waf(_user, **_kw):
         calls["n"] += 1
         if calls["n"] > 2:
             raise _BreakLoop()
