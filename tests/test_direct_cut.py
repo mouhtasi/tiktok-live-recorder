@@ -238,7 +238,7 @@ def test_the_timer_sends_one_direct_call_every_six_hours(tmp_path):
     assert fake.direct_calls == 1
 
 
-def test_a_level_0_direct_call_restamps_the_timer(tmp_path):
+def test_a_level_0_direct_call_uses_up_a_due_timer(tmp_path):
     """Review round 1: the experiment alternates level 0 and 1 by the hour. If
     a level-0 direct call left the timer alone, every timer that fell due in a
     level-0 hour would fire together at the next level-1 hour's first polls —
@@ -252,6 +252,41 @@ def test_a_level_0_direct_call_restamps_the_timer(tmp_path):
     rec._resolve_room_id()
 
     assert fake.direct_calls == 1
+
+
+def _age(rec):
+    return _now() - rec._last_direct
+
+
+def test_a_level_0_poll_keeps_the_timer_phase(tmp_path):
+    """Review round 2: restamping to "now" at level 0 put every timer on its
+    poll slot at the first poll after a start, and a later long level 1 fired
+    all 202 within one interval — the herd the random seed exists to prevent.
+    The timer moves by whole periods only."""
+    rec, fake = _recorder(tmp_path, switch_line="#@ liveness 0", since_direct=SIX_H + 1800)
+    fake.signed = None
+    rec._resolve_room_id()
+
+    assert 1790 <= _age(rec) <= 1810
+
+
+def test_a_level_0_poll_before_the_period_leaves_the_seed_alone(tmp_path):
+    rec, fake = _recorder(tmp_path, switch_line="#@ liveness 0", since_direct=3 * 3600)
+    fake.signed = None
+    rec._resolve_room_id()
+
+    assert 3 * 3600 - 10 <= _age(rec) <= 3 * 3600 + 10
+
+
+def test_the_level_1_timer_keeps_its_phase_too(tmp_path):
+    """Review round 2's other half: the level-1 arm must make its timer calls
+    at the steady rate, about one per account per 6 h on the seed's grid."""
+    rec, fake = _recorder(tmp_path, since_direct=SIX_H + 1800)
+    fake.signed = None
+    rec._resolve_room_id()
+
+    assert fake.direct_calls == 1
+    assert 1790 <= _age(rec) <= 1810
 
 
 def test_the_timer_is_not_due_before_six_hours(tmp_path):

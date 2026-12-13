@@ -278,28 +278,41 @@ class TikTokRecorder:
         """Whether a signed "no room id" earns a direct lookup (§150 rule 6).
 
         Level 0: always, as since §30. Level 1: only if this account's previous
-        answer had a room id (a one-poll miss), or its 6-h timer is due. The
-        timer is restamped on every direct call this allows, at any level.
+        answer had a room id (a one-poll miss), or its 6-h timer is due.
 
-        🚨 At level 0 too (review round 1): the experiment alternates the levels
-        by the hour, and a timer left unstamped through a level-0 hour fires at
-        the next level-1 hour's first polls, together with every other one.
-        A tikrec-failure direct call (§30) does not pass here and does not
-        restamp; an outage hits every account at once, so it makes no herd.
+        The timer is a fixed 6-h grid from the random seed set in __init__.
+        When a grid point has passed, it moves on by WHOLE periods, so it keeps
+        its phase (review round 2). At level 0 the direct call made anyway uses
+        the point up; at level 1 the point fires one direct call.
+        🚨 Never restamp to "now": round 1 did, at level 0, and that put every
+        timer on its poll slot at the first poll after a start (a 202-call herd
+        6 h into a long level 1), and the hourly ABAB level-1 arm never made a
+        timer call at all. Never leave a passed point unused at level 0 either:
+        those would all fire at the next level-1 hour's first polls.
+        A tikrec-failure direct call (§30) does not pass here and moves nothing.
         """
         now = time.monotonic()
+        timer_due = self._advance_direct_timer(now)
         if self._liveness_level() < 1:
-            self._last_direct = now
             return True
         if getattr(self, "_prev_had_room", False):
             why = "its previous answer had one"
-        elif now - getattr(self, "_last_direct", now) >= self.DIRECT_TIMER_S:
+        elif timer_due:
             why = "its 6-h direct check is due"
         else:
             logger.debug(f"@{self.user}: no room id; direct lookup skipped (§150 cut)")
             return False
         logger.info(f"@{self.user}: no signed room id; direct lookup because {why}")
-        self._last_direct = now
+        return True
+
+    def _advance_direct_timer(self, now: float) -> bool:
+        """True if a 6-h grid point has passed; then move past it by whole
+        periods, keeping the seed's phase."""
+        last = getattr(self, "_last_direct", now)
+        periods = int((now - last) // self.DIRECT_TIMER_S)
+        if periods < 1:
+            return False
+        self._last_direct = last + periods * self.DIRECT_TIMER_S
         return True
 
     def _resolve_room_id(self) -> str | None:
