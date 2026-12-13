@@ -57,8 +57,8 @@ from itertools import count
 @dataclass(frozen=True)
 class Params:
     pacer_s: float = 2.5
-    pause_s: float = 30.0
-    ceiling_s: float = 600.0
+    pause_s: float = 10.0  # sim 12-13: 30 s outlasts the median 23 s block
+    ceiling_s: float = 60.0  # sim 12-13: longest real block 106 s; 600 s made hot 26 min late
     red_after_s: float = 3600.0
     tikrec_direct_s: float = 600.0
     lost_trigger: int = 3

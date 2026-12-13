@@ -133,7 +133,7 @@ def test_a_refused_account_keeps_its_due_time_and_goes_first_after_the_pause():
     core.step(3.0, Answer(c1.call_id, "refused"))
     probe = run_until(core, 3.0, 40.0)
     assert probe[0][1].account == "h1" and probe[0][1].probe
-    assert probe[0][0] == pytest.approx(33.0)
+    assert probe[0][0] == pytest.approx(13.0)
 
 
 def test_another_failure_waits_the_normal_interval():
@@ -189,13 +189,13 @@ def test_one_refusal_pauses_then_one_probe_and_a_clean_probe_closes():
     (c,) = calls(core.step(2.5, Tick()))
     acts = core.step(3.0, Answer(c.call_id, "refused"))
     assert any(isinstance(a, SaveBreaker) and a.step == 0 for a in acts)
-    assert calls(core.step(20.0, Tick())) == []
-    (probe,) = calls(core.step(33.0, Tick()))
+    assert calls(core.step(10.0, Tick())) == []
+    (probe,) = calls(core.step(13.0, Tick()))
     assert probe.probe
-    assert calls(core.step(40.0, Tick())) == [], "a second call while the probe is out"
-    acts = core.step(41.0, Answer(probe.call_id, "no_room"))
+    assert calls(core.step(20.0, Tick())) == [], "a second call while the probe is out"
+    acts = core.step(21.0, Answer(probe.call_id, "no_room"))
     assert any(isinstance(a, SaveBreaker) and a.paused_until is None for a in acts)
-    assert calls(core.step(41.0, Tick()))
+    assert calls(core.step(21.0, Tick()))
 
 
 def test_a_refused_probe_doubles_up_to_the_ceiling():
@@ -211,7 +211,7 @@ def test_a_refused_probe_doubles_up_to_the_ceiling():
         (probe,) = calls(core.step(now, Tick()))
         assert probe.probe
         core.step(now, Answer(probe.call_id, "refused"))
-    assert pauses == pytest.approx([30, 60, 120, 240, 480, 600, 600, 600])
+    assert pauses == pytest.approx([10, 20, 40, 60, 60, 60, 60, 60])
 
 
 def test_refusals_of_calls_already_in_flight_do_not_double_the_pause():
@@ -221,10 +221,10 @@ def test_refusals_of_calls_already_in_flight_do_not_double_the_pause():
         out += calls(core.step(t, Tick()))
     assert len(out) == 3
     # Staggered answers: a later refusal must neither restart the pause
-    # (34.0) nor double it (63.0); the pause runs from the first one.
+    # (14.0) nor double it (24.0); the pause runs from the first one.
     for c, t in zip(out, (3.0, 3.5, 4.0)):
         core.step(t, Answer(c.call_id, "refused"))
-    assert core.next_wake(4.0) == pytest.approx(33.0)
+    assert core.next_wake(4.0) == pytest.approx(13.0)
 
 
 def test_red_after_an_hour_open_then_closes_by_itself():
