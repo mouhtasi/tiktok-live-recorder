@@ -199,21 +199,23 @@ class Core:
         self.open_since = 0.0
         self.probe_out = False
         self.red_warned = False
-        # Rule 8, the saved breaker. Only a pause that has not ended yet is
-        # obeyed (capped at the ceiling, with its step): that is what stops a
-        # crash in the refusal path from probing TikTok at restart speed. A
-        # pause that ended while the watcher was down is ignored: the block
-        # may be long gone, and an old step or open time would pause a new
-        # block at full length or page red for it at once. Red counts within
-        # one process only; a crash loop is the supervisor's alarm ("red
-        # after N restarts an hour"). Review rounds 1-4 tried to carry the red
-        # timer across restarts, and each try made new false or lost pages.
+        # Rule 8, the saved breaker: an open breaker stays open across a
+        # restart, with its step, and the first call is a probe. The pause is
+        # capped at the ceiling (a clock jump or a torn far-future value must
+        # not freeze the watcher) and is never in the past. Keeping the step
+        # even when the pause ended while the watcher was down is deliberate
+        # (review round 5): dropping it let a fast crash loop send a refused
+        # call per restart that never doubled; keeping it costs at most one
+        # ceiling-length pause for a new block after a long stop.
+        # Red counts within one process only (open_since = now): rounds 1-4
+        # tried to carry it across restarts and each try made new false or
+        # lost pages. A crash loop is the supervisor's alarm, "red after N
+        # restarts an hour" (step 3; tiktak §150).
         if saved_breaker is not None and saved_breaker[0] is not None:
             until, step = saved_breaker[:2]
-            if until > now:
-                self.paused_until = min(until, now + params.ceiling_s)
-                self.step_n = max(0, int(step))
-                self.open_since = now
+            self.paused_until = max(now, min(until, now + params.ceiling_s))
+            self.step_n = max(0, int(step))
+            self.open_since = now
         # tikrec breaker (rule 5)
         self.direct_until = float("-inf")
         self.lost: deque = deque()

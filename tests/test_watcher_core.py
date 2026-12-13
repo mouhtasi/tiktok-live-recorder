@@ -479,7 +479,8 @@ def test_an_unknown_outcome_raises_and_changes_nothing():
 
 # --- the saved breaker (review rounds 2-4) ----------------------------------
 # Rounds 1-4 tried to carry the red timer across restarts; each try made new
-# false or lost pages. The rule now: obey only a pause that has not ended.
+# false or lost pages. The rule now: restore the step, probe first, and count
+# red from the restart.
 
 
 def test_a_pause_still_running_at_restart_is_obeyed_with_its_step():
@@ -490,14 +491,23 @@ def test_a_pause_still_running_at_restart_is_obeyed_with_its_step():
     assert core.paused_until == pytest.approx(10_031.0 + 60.0), "step 3 → the 60 s ceiling"
 
 
-def test_a_pause_that_ended_while_the_watcher_was_down_is_ignored():
-    # An old step paused a new block at full length; an old open time paged
-    # red for it at once.
-    core = make({"h1": HOT, "h2": HOT}, now=50_000.0, saved=(14_000.0, 3))
+def test_a_pause_that_ended_while_down_keeps_its_step_and_probes_first():
+    # Round 5: dropping an ended pause also dropped its step, so a crash loop
+    # faster than the pause sent one refused call per restart, never doubling.
+    core = make({"h1": HOT, "h2": HOT}, now=50_000.0, saved=(49_990.0, 1))
     (c,) = calls(core.step(50_002.5, Tick()))
-    assert not c.probe and core.paused_until is None
+    assert c.probe
     core.step(50_003.0, Answer(c.call_id, "refused"))
-    assert core.step_n == 0 and core.paused_until == pytest.approx(50_013.0)
+    assert core.step_n == 2 and core.paused_until == pytest.approx(50_043.0)
+
+
+def test_a_restored_breaker_does_not_page_red_at_once():
+    core = make({"h1": HOT}, now=50_000.0, saved=(14_000.0, 3))
+    acts = core.step(50_002.5, Tick())
+    assert not [a for a in acts if isinstance(a, Warn)]
+    (c,) = calls(acts)
+    assert not [a for a in core.step(50_003.0, Answer(c.call_id, "no_room"))
+                if isinstance(a, Warn)]
 
 
 def test_red_counts_from_the_restart_not_from_before_it():
