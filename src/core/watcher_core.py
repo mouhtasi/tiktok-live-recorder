@@ -202,6 +202,9 @@ class Core:
         self.open_since = 0.0
         self.probe_out = False
         self.red_warned = False
+        # False after a restart until a probe is refused: a saved open time
+        # from a block that ended while the watcher was down must not page.
+        self.red_armed = True
         if saved_breaker is not None and saved_breaker[0] is not None:
             until, step = saved_breaker[:2]
             since = saved_breaker[2] if len(saved_breaker) > 2 else None
@@ -209,6 +212,7 @@ class Core:
             self.step_n = max(0, int(step))
             # never in the future: a clock jump must not postpone red
             self.open_since = now if since is None else min(since, now)
+            self.red_armed = False
         # tikrec breaker (rule 5)
         self.direct_until = float("-inf")
         self.lost: deque = deque()
@@ -296,7 +300,7 @@ class Core:
         out = []
         if not self.ready:
             return out
-        if (self.paused_until is not None and not self.red_warned
+        if (self.paused_until is not None and self.red_armed and not self.red_warned
                 and now - self.open_since >= self.p.red_after_s):
             self.red_warned = True
             out.append(Warn("breaker_red",
@@ -349,6 +353,7 @@ class Core:
         if o == "refused" and self.p.breaker:
             if f.probe:
                 self.step_n += 1
+                self.red_armed = True
                 pause = min(self.p.pause_s * 2 ** self.step_n, self.p.ceiling_s)
                 self.paused_until = now + pause
                 out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
@@ -356,6 +361,7 @@ class Core:
                 self.step_n = 0
                 self.paused_until = now + self.p.pause_s
                 self.open_since = now
+                self.red_armed = True
                 out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
         elif o in ("room", "no_room", "login_wall") and f.probe:
             if self.red_warned:

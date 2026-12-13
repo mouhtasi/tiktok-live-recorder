@@ -53,7 +53,9 @@ from core.watcher_core import (  # noqa: E402
 LIVENESS = ("tiktok/room-signed", "tiktok/api-live-room")
 WINDOW_S = 30.0
 K_EDGES = (0, 3, 6, 9, 11, 13, 16, 21)  # buckets of k for p(k)
-DEFAULT_INTERVAL_MIN = 20  # a bare name in users.txt: tiktak's cold tier
+# A bare name in users.txt (tiktak had no schedule) is polled at the fork's
+# -automatic_interval: tiktak's LIVE_RECORDER_INTERVAL, 5 min on prod (round 2).
+DEFAULT_INTERVAL_MIN = 5
 
 
 def ts(s: str) -> float:

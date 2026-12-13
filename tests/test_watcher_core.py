@@ -448,15 +448,6 @@ def test_the_direct_lookup_after_a_tikrec_failure_is_not_a_lost_room_id():
     assert core.direct_until == pytest.approx(603.0), "false lost ids re-tripped it"
 
 
-def test_a_restart_keeps_the_time_the_breaker_opened():
-    # Each restart set open_since = now, so a watcher crashing every 20 min
-    # under a long block never went red.
-    p = Params()
-    core = Core(p, now=10_000.0, saved_breaker=(10_030.0, 2, 10_000.0 - 3000))
-    core.step(10_000.0, Watchlist({"h1": HOT}))
-    core.step(10_000.0, Recording(frozenset()))
-    acts = core.step(10_700.0, Tick())
-    assert [a.code for a in acts if isinstance(a, Warn)] == ["breaker_red"]
 
 
 def test_save_breaker_carries_the_open_time():
@@ -492,3 +483,29 @@ def test_an_unknown_outcome_raises_and_changes_nothing():
     assert probe.call_id in core.flights, "the flight was dropped: the account and the probe hang"
     core.step(14.0, Answer(probe.call_id, "no_room"))  # the worker's retry
     assert core.paused_until is None
+
+
+def test_a_restart_keeps_the_time_the_breaker_opened():
+    # Each restart set open_since = now, so a watcher crashing every 20 min
+    # under a long block never went red. Red waits for one refused probe
+    # after the restart (round 2), then counts from the saved open time.
+    core = Core(Params(), now=10_000.0, saved_breaker=(10_030.0, 2, 10_000.0 - 3000))
+    core.step(10_000.0, Watchlist({"h1": HOT}))
+    core.step(10_000.0, Recording(frozenset()))
+    (probe,) = calls(core.step(10_030.0, Tick()))
+    core.step(10_031.0, Answer(probe.call_id, "refused"))
+    acts = core.step(10_700.0, Tick())
+    assert [a.code for a in acts if isinstance(a, Warn)] == ["breaker_red"]
+
+
+def test_a_block_that_ended_while_the_watcher_was_down_raises_no_alarm():
+    # Round 2: a saved open time 10 h old fired "red" on the first tick
+    # after an overnight stop, and "closed after 36000 s" right after it.
+    core = Core(Params(), now=50_000.0, saved_breaker=(14_000.0, 3, 14_000.0))
+    core.step(50_000.0, Watchlist({"h1": HOT}))
+    core.step(50_000.0, Recording(frozenset()))
+    acts = core.step(50_002.5, Tick())
+    (probe,) = calls(acts)
+    assert probe.probe and not [a for a in acts if isinstance(a, Warn)]
+    acts = core.step(50_003.0, Answer(probe.call_id, "no_room"))
+    assert not [a for a in acts if isinstance(a, Warn)]
