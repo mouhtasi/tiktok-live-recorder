@@ -238,6 +238,22 @@ def test_the_timer_sends_one_direct_call_every_six_hours(tmp_path):
     assert fake.direct_calls == 1
 
 
+def test_a_level_0_direct_call_restamps_the_timer(tmp_path):
+    """Review round 1: the experiment alternates level 0 and 1 by the hour. If
+    a level-0 direct call left the timer alone, every timer that fell due in a
+    level-0 hour would fire together at the next level-1 hour's first polls —
+    a herd at the start of each treated hour, and a biased arm."""
+    rec, fake = _recorder(tmp_path, switch_line="#@ liveness 0", since_direct=SIX_H + 1)
+    fake.signed, fake.direct = None, None
+    rec._resolve_room_id()
+    assert fake.direct_calls == 1
+
+    (tmp_path / "users.txt").write_text("#@ liveness 1\nalice 20\n")
+    rec._resolve_room_id()
+
+    assert fake.direct_calls == 1
+
+
 def test_the_timer_is_not_due_before_six_hours(tmp_path):
     rec, fake = _recorder(tmp_path, since_direct=SIX_H - 60)
     fake.signed = None

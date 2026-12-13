@@ -279,11 +279,18 @@ class TikTokRecorder:
 
         Level 0: always, as since §30. Level 1: only if this account's previous
         answer had a room id (a one-poll miss), or its 6-h timer is due. The
-        timer is restamped on every direct call this allows.
+        timer is restamped on every direct call this allows, at any level.
+
+        🚨 At level 0 too (review round 1): the experiment alternates the levels
+        by the hour, and a timer left unstamped through a level-0 hour fires at
+        the next level-1 hour's first polls, together with every other one.
+        A tikrec-failure direct call (§30) does not pass here and does not
+        restamp; an outage hits every account at once, so it makes no herd.
         """
-        if self._liveness_level() < 1:
-            return True
         now = time.monotonic()
+        if self._liveness_level() < 1:
+            self._last_direct = now
+            return True
         if getattr(self, "_prev_had_room", False):
             why = "its previous answer had one"
         elif now - getattr(self, "_last_direct", now) >= self.DIRECT_TIMER_S:
