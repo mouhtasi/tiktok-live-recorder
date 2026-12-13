@@ -444,7 +444,7 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
                     res.starts.append((now, u, now - w[0]))
                 heapq.heappush(events, (max(now, w[1]) + 30, next(seq), "end", u, -1))
             elif isinstance(act, SaveBreaker):
-                saved = ((act.paused_until, act.step, act.open_since, act.red_sent)
+                saved = ((act.paused_until, act.step)
                          if act.paused_until else None)
                 if act.paused_until and open_at is None:
                     open_at = now
