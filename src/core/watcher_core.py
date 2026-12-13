@@ -143,6 +143,9 @@ class Warn:
 class SaveBreaker:
     paused_until: float | None  # None = closed
     step: int
+    # When the breaker opened. Saved so a restart keeps the red timer: a
+    # watcher crashing every 20 min under a long block must still go red.
+    open_since: float | None = None
 
 
 # --- state -----------------------------------------------------------------
@@ -168,10 +171,14 @@ class _Acct:
 class _Flight:
     account: str
     kind: str
-    task: str  # regular | recheck | direct | session
+    task: str  # regular | recheck | direct | after_fail | session
     probe: bool
     due: float
     emitted: float
+    # The account object the call was made for: an account removed and added
+    # back while the call is out is a new object, and the old answer must
+    # not touch it (it would clear the new call's flight).
+    acct: _Acct | None = None
 
 
 class Core:
@@ -186,6 +193,9 @@ class Core:
         self.flights: dict[int, _Flight] = {}
         self.ids = count(1)
         self.ordinals = count()
+        # One counter for every account's heap-entry version, so an account
+        # removed and added back never revives its old entries.
+        self.versions = count(1)
         # breaker (rule 4)
         self.paused_until: float | None = None
         self.step_n = -1
@@ -193,10 +203,12 @@ class Core:
         self.probe_out = False
         self.red_warned = False
         if saved_breaker is not None and saved_breaker[0] is not None:
-            until, step = saved_breaker
+            until, step = saved_breaker[:2]
+            since = saved_breaker[2] if len(saved_breaker) > 2 else None
             self.paused_until = max(now, min(until, now + params.ceiling_s))
             self.step_n = max(0, int(step))
-            self.open_since = now
+            # never in the future: a clock jump must not postpone red
+            self.open_since = now if since is None else min(since, now)
         # tikrec breaker (rule 5)
         self.direct_until = float("-inf")
         self.lost: deque = deque()
@@ -247,13 +259,15 @@ class Core:
             for name in ev.accounts:
                 if name in self.acc:
                     self.acc[name].recording = True
-                    self.acc[name].version += 1
+                    self.acc[name].version = next(self.versions)
             self.ready = True
             return []
         if isinstance(ev, RecorderEnded):
             a = self.acc.get(ev.account)
             if a is not None and a.recording:
                 a.recording = False
+                # blind() counts from here: the recording was not blindness
+                a.last_clean = now
                 self._push_regular(ev.account, now + a.interval)
                 self._push_urgent(ev.account, now + self.p.recheck_s, "recheck")
             return []
@@ -303,15 +317,15 @@ class Core:
             name, kind_task, due = task
             a = self.acc[name]
             a.in_flight = True
-            a.version += 1
+            a.version = next(self.versions)
             if kind_task == "session":
                 kind = "session"
-            elif kind_task == "direct" or now < self.direct_until:
+            elif kind_task in ("direct", "after_fail") or now < self.direct_until:
                 kind = "direct"
             else:
                 kind = "signed"
             cid = next(self.ids)
-            self.flights[cid] = _Flight(name, kind, kind_task, probe, due, now)
+            self.flights[cid] = _Flight(name, kind, kind_task, probe, due, now, a)
             self.next_call_at = now + self.p.pacer_s
             self.probe_out = probe
             out.append(Call(cid, name, kind, probe, kind_task != "regular", due))
@@ -319,13 +333,16 @@ class Core:
                 return out
 
     def _answer(self, now, ev: Answer) -> list:
+        # Validate before the flight is popped: a popped flight with no
+        # answer applied leaves its account in flight for good, and a probe's
+        # leaves every call stopped.
+        o = ev.outcome
+        if o not in OUTCOMES:
+            raise ValueError(f"unknown outcome {o!r}")
         f = self.flights.pop(ev.call_id, None)
         if f is None:
             return []
         out = []
-        o = ev.outcome
-        if o not in OUTCOMES:
-            raise ValueError(f"unknown outcome {o!r}")
         # rule 4, the breaker
         if f.probe:
             self.probe_out = False
@@ -334,12 +351,12 @@ class Core:
                 self.step_n += 1
                 pause = min(self.p.pause_s * 2 ** self.step_n, self.p.ceiling_s)
                 self.paused_until = now + pause
-                out.append(SaveBreaker(self.paused_until, self.step_n))
+                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
             elif self.paused_until is None:
                 self.step_n = 0
                 self.paused_until = now + self.p.pause_s
                 self.open_since = now
-                out.append(SaveBreaker(self.paused_until, self.step_n))
+                out.append(SaveBreaker(self.paused_until, self.step_n, self.open_since))
         elif o in ("room", "no_room", "login_wall") and f.probe:
             if self.red_warned:
                 out.append(Warn("breaker_closed",
@@ -350,8 +367,8 @@ class Core:
         # next pacer slot probes again.
 
         a = self.acc.get(f.account)
-        if a is None:
-            return out
+        if a is None or a is not f.acct:
+            return out  # removed, or removed and added back: not this call's
         a.in_flight = False
         if o == "refused":  # rule 1: keep the old due time
             if f.task == "regular":
@@ -363,7 +380,7 @@ class Core:
         if o in ("error", "tikrec_fail"):
             if o == "tikrec_fail":
                 out += self._trip_tikrec(now, "tikrec failed")
-                self._push_urgent(f.account, now, "direct")
+                self._push_urgent(f.account, now, "after_fail")
             self._push_regular(f.account, next_due)
             return out
         a.last_clean = now
@@ -422,7 +439,7 @@ class Core:
 
     def _push_regular(self, name, due):
         a = self.acc[name]
-        a.version += 1
+        a.version = next(self.versions)
         a.due = due
         cls = "hot" if self.is_hot(a) else "cold"
         heapq.heappush(self.regular[cls], (due, a.ordinal, name, a.version))

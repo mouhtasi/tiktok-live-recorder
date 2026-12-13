@@ -44,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from core.supervisor import read_watchlist_entries  # noqa: E402
 from core.watcher_core import (  # noqa: E402
     Answer, Call, Core, Params, RecorderEnded, Recording, SaveBreaker, Start,
     Tick, Warn, Watchlist,
@@ -52,6 +53,7 @@ from core.watcher_core import (  # noqa: E402
 LIVENESS = ("tiktok/room-signed", "tiktok/api-live-room")
 WINDOW_S = 30.0
 K_EDGES = (0, 3, 6, 9, 11, 13, 16, 21)  # buckets of k for p(k)
+DEFAULT_INTERVAL_MIN = 20  # a bare name in users.txt: tiktak's cold tier
 
 
 def ts(s: str) -> float:
@@ -75,6 +77,7 @@ class Data:
     intervals: dict  # username -> s
     lives: dict  # username -> [(start, end)]
     p_noroom: dict  # username -> odds a clean signed answer has no room id
+    cookies: frozenset = frozenset()  # accounts polled with the session (§100)
 
 
 def load(log, accounts, lives, users) -> Data:
@@ -90,11 +93,13 @@ def load(log, accounts, lives, users) -> Data:
                 calls.append((ts(r["ts"]), r["endpoint"], r["status"],
                               names.get(r["account_id"], r["account_id"]), lat))
     calls.sort()
-    intervals = {}
-    for line in Path(users).read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 2 and not line.startswith("#"):
-            intervals[parts[0]] = float(parts[1]) * 60
+    # The fork's own parser: a hand-rolled one dropped every `name 5 cookies`
+    # line (the §100 login-walled accounts, 7 of 203 on 12-13).
+    intervals, cookies = {}, set()
+    for e in read_watchlist_entries(users):
+        intervals[e.username] = (e.interval_min or DEFAULT_INTERVAL_MIN) * 60.0
+        if e.session:
+            cookies.add(e.username)
     raw = {}
     with open(lives) as f:
         for r in csv.DictReader(f):
@@ -119,7 +124,7 @@ def load(log, accounts, lives, users) -> Data:
             d = n_signed if ep == LIVENESS[0] else n_direct
             d[u] = d.get(u, 0) + 1
     p = {u: min(1.0, n_direct.get(u, 0) / n) for u, n in n_signed.items() if n >= 20}
-    return Data(calls, intervals, merged, p)
+    return Data(calls, intervals, merged, p, frozenset(cookies))
 
 
 def live_at(lives, u, t):
@@ -298,6 +303,7 @@ class Scenario:
     force_block: tuple | None = None  # (start, end): every signed call refused
     restart_at: float | None = None
     extra_cold: int = 0
+    live_miss: float = 0.0  # odds the signer says "no room id" during a live (§30)
 
 
 @dataclass
@@ -334,7 +340,7 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
 
     def new_core(t, saved):
         core = Core(params, now=t, saved_breaker=saved)
-        core.step(t, Watchlist(intervals))
+        core.step(t, Watchlist(intervals, data.cookies))
         core.step(t, Recording(frozenset(recording)))
         return core
 
@@ -354,6 +360,7 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
     saved = None
     open_at = None
     found = {}
+    rooms = {}  # room id -> the live window it was seen in
     now = a
     while True:
         wake = core.next_wake(now)
@@ -407,8 +414,12 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
                         outcome = "refused"
                     else:
                         w = live_at(data.lives, u, now)
-                        if w:
-                            outcome, live, room = "room", True, f"r-{u}"
+                        if w and act.kind == "signed" and rng.random() < sc.live_miss:
+                            pass  # the signer misses a live room (§30): "no room id"
+                        elif w:
+                            room = f"r-{u}-{w[0]:.0f}"
+                            rooms[room] = w  # Start comes one latency later
+                            outcome, live = "room", True
                         elif act.kind == "signed" and rng.random() >= p_noroom.get(u, 1.0):
                             outcome = "room"
                     recent.append(now)
@@ -417,15 +428,18 @@ def simulate(data: Data, params: Params, model, a, b, sc: Scenario, seed=0) -> R
                                         (act, outcome, live, room), gen))
             elif isinstance(act, Start):
                 u = act.account
-                w = live_at(data.lives, u, now)
+                # The window seen at call time: the live may have ended during
+                # the answer's latency, and a Start with no "end" event left
+                # the account recording (unpolled) for the rest of the run.
+                w = rooms[act.room_id]
                 recording.add(u)
-                if w:
-                    found[(u, w[0])] = True
-                    if w[0] >= a + 600:
-                        res.starts.append((now, u, now - w[0]))
-                    heapq.heappush(events, (w[1] + 30, next(seq), "end", u, -1))
+                found[(u, w[0])] = True
+                if w[0] >= a + 600:
+                    res.starts.append((now, u, now - w[0]))
+                heapq.heappush(events, (max(now, w[1]) + 30, next(seq), "end", u, -1))
             elif isinstance(act, SaveBreaker):
-                saved = (act.paused_until, act.step) if act.paused_until else None
+                saved = ((act.paused_until, act.step, act.open_since)
+                         if act.paused_until else None)
                 if act.paused_until and open_at is None:
                     open_at = now
                     res.pauses += 1
@@ -599,6 +613,16 @@ def main():
                           f"{sum(o == 'refused' for _t, o in first)} refused")
                 if sc.tikrec_down:
                     print(f"  warns: {[(iso(t), w) for t, w in r.warns if w.startswith('tikrec')]}")
+        # The cut's cost: the signer missing a live room (§30). The log
+        # cannot give these odds (a monitor stops asking once it records), so
+        # this is a sensitivity row, not a prediction; experiment 1 measures it.
+        for miss in (0.1, 0.3):
+            for cut in (True, False):
+                p = replace(base, cut=cut)
+                for m in models(0):
+                    r = simulate(data, p, m, a, b, Scenario(live_miss=miss))
+                    print(row(f"{m.name} signer misses {miss:.0%} in lives, cut {'on' if cut else 'off'}",
+                              summarize(r, p, a, b, data.intervals)))
 
 
 if __name__ == "__main__":

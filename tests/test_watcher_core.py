@@ -413,3 +413,82 @@ def test_blind_lists_accounts_with_no_clean_answer_in_three_intervals():
 
     run_until(core, 0.0, 1200.0, answer)
     assert core.blind(1200.0) == ["h2"]
+
+
+# --- review round 1 (2026-12-13) -------------------------------------------
+
+
+def test_a_long_live_does_not_make_the_account_blind_when_it_ends():
+    # blind() measured from the answer that found the live, so every live
+    # longer than 3 intervals reported its account blind at the end.
+    core = make({"h1": HOT})
+    (c,) = calls(core.step(2.5, Tick()))
+    core.step(2.5, Answer(c.call_id, "room", live=True, room_id="r"))
+    core.step(2400.0, RecorderEnded("h1"))
+    assert core.blind(2401.0) == []
+
+
+def test_the_direct_lookup_after_a_tikrec_failure_is_not_a_lost_room_id():
+    # Only rule 6's direct lookup (the signer said "no room id") may count;
+    # the lookup queued by a tikrec failure found ids too and re-tripped the
+    # breaker with no real loss.
+    core = make({f"h{i}": HOT for i in range(4)}, params=Params(pacer_s=0.1))
+    out = []
+    for t in (2.5, 2.6, 2.7, 2.8):
+        out += calls(core.step(t, Tick()))
+    for c in out:
+        core.step(3.0, Answer(c.call_id, "tikrec_fail"))
+    directs = []
+    now = 3.0
+    while len(directs) < 4:
+        now = core.next_wake(now)
+        directs += calls(core.step(now, Tick()))
+    for d in directs:
+        core.step(now, Answer(d.call_id, "room", live=False))
+    assert core.direct_until == pytest.approx(603.0), "false lost ids re-tripped it"
+
+
+def test_a_restart_keeps_the_time_the_breaker_opened():
+    # Each restart set open_since = now, so a watcher crashing every 20 min
+    # under a long block never went red.
+    p = Params()
+    core = Core(p, now=10_000.0, saved_breaker=(10_030.0, 2, 10_000.0 - 3000))
+    core.step(10_000.0, Watchlist({"h1": HOT}))
+    core.step(10_000.0, Recording(frozenset()))
+    acts = core.step(10_700.0, Tick())
+    assert [a.code for a in acts if isinstance(a, Warn)] == ["breaker_red"]
+
+
+def test_save_breaker_carries_the_open_time():
+    core = make({"h1": HOT})
+    (c,) = calls(core.step(2.5, Tick()))
+    (save,) = [a for a in core.step(3.0, Answer(c.call_id, "refused"))
+               if isinstance(a, SaveBreaker)]
+    assert save.open_since == pytest.approx(3.0)
+
+
+def test_an_old_answer_does_not_touch_a_re_added_account():
+    core = make({"h1": HOT, "h2": HOT}, params=Params(pacer_s=0.1))
+    (old,) = calls(core.step(2.5, Tick()))
+    assert old.account == "h1"
+    core.step(2.6, Watchlist({"h2": HOT}))
+    core.step(2.7, Watchlist({"h1": HOT, "h2": HOT}))
+    new = []
+    for t in (2.8, 2.9):
+        new += [c for c in calls(core.step(t, Tick())) if c.account == "h1"]
+    assert len(new) == 1
+    core.step(3.0, Answer(old.call_id, "no_room"))
+    assert core.acc["h1"].in_flight, "the old answer cleared the new call's flight"
+    assert [c for c in calls(core.step(3.1, Tick())) if c.account == "h1"] == []
+
+
+def test_an_unknown_outcome_raises_and_changes_nothing():
+    core = make({"h1": HOT})
+    (c,) = calls(core.step(2.5, Tick()))
+    core.step(3.0, Answer(c.call_id, "refused"))
+    (probe,) = calls(core.step(13.0, Tick()))
+    with pytest.raises(ValueError):
+        core.step(13.5, Answer(probe.call_id, "timeout"))
+    assert probe.call_id in core.flights, "the flight was dropped: the account and the probe hang"
+    core.step(14.0, Answer(probe.call_id, "no_room"))  # the worker's retry
+    assert core.paused_until is None
