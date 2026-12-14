@@ -292,6 +292,44 @@ def test_start_after_an_unreaped_end_sends_no_stale_ended(env):
     assert ("ended", "alice") not in env.watchers[0].sent
 
 
+def test_any_failure_in_a_start_sends_ended(env):
+    """Review 12-14: only a spawn failure answered "ended"; any earlier fault
+    left the account "recording" in the watcher, never polled again."""
+    env.sup.reconcile()
+
+    def boom():
+        raise RuntimeError("disk")
+
+    env.sup._read_desired = boom
+    env.say("start", "alice", "42", False)
+    assert env.recorders == []
+    assert ("ended", "alice") in env.watchers[0].sent
+
+
+def test_watchlist_with_a_bad_byte_is_no_instruction(env):
+    """A UnicodeDecodeError is a ValueError, which the base reader does not
+    catch: the start was lost and the pass raised."""
+    env.sup.reconcile()
+    env.wl.write_bytes(b"alice 5\n\xff\n")
+    env.say("start", "alice", "42", False)
+    assert [r.user for r in env.recorders] == ["alice"]
+    env.sup.reconcile()  # no raise
+    assert env.health()["watched"] == 2  # the last good read
+
+
+def test_a_failing_message_does_not_stop_reading_the_watcher(env):
+    env.sup.reconcile()
+    w = env.watchers[0]
+
+    def boom(msg):
+        raise OSError("handler fault")
+
+    env.sup.handle_message = boom
+    w.inbox.append(heartbeat())
+    env.sup.drain(0)
+    assert env.sup._eof is False
+
+
 def test_removed_account_keeps_recording_to_the_end(env):
     env.sup.reconcile()
     env.say("start", "alice", "42", False)

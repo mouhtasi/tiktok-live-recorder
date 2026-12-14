@@ -53,6 +53,12 @@ from itertools import count
 
 # --- parameters ------------------------------------------------------------
 
+# 🚨 The breaker's step stops here (review 12-14): `pause_s * 2 ** step`
+# overflows a float at 1024 (~17 h of refused probes at a 60 s ceiling), and
+# the saved step carried the crash into every restart. 2**30 is far past any
+# ceiling, so the cap changes no pause.
+STEP_MAX = 30
+
 
 @dataclass(frozen=True)
 class Params:
@@ -214,7 +220,7 @@ class Core:
         if saved_breaker is not None and saved_breaker[0] is not None:
             until, step = saved_breaker[:2]
             self.paused_until = max(now, min(until, now + params.ceiling_s))
-            self.step_n = max(0, int(step))
+            self.step_n = max(0, min(int(step), STEP_MAX))
             self.open_since = now
         # tikrec breaker (rule 5)
         self.direct_until = float("-inf")
@@ -355,7 +361,7 @@ class Core:
             self.probe_out = False
         if o == "refused" and self.p.breaker:
             if f.probe:
-                self.step_n += 1
+                self.step_n = min(self.step_n + 1, STEP_MAX)
                 pause = min(self.p.pause_s * 2 ** self.step_n, self.p.ceiling_s)
                 self.paused_until = now + pause
                 out.append(SaveBreaker(self.paused_until, self.step_n))

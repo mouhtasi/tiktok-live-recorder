@@ -104,7 +104,9 @@ def load_breaker(path, *, now, wall, pause_s):
         until = float(until)
         if not math.isfinite(until):
             raise ValueError(f"paused_until_wall {until}")
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, OverflowError) as e:
+        # OverflowError: json reads 1e400 as inf, and int(inf) raises it
+        # (review 12-14); out of start() it crashed every restart.
         logger.warning(f"[!] The saved breaker {path} is garbled ({e!r}) — starting with one pause")
         return (now + pause_s, 0)
     return (now + (until - wall), step)
@@ -345,6 +347,12 @@ class Watcher:
                 self.next_heartbeat = now  # say "ready" now, not in 5 s
                 logger.info(f"Supervisor: {len(names)} recorders running; polling starts")
         elif what == "ended":
+            if self._pending_recording is not None:
+                # Before the first watch-list the core knows no account and
+                # would drop this; the pending list must lose the name instead,
+                # or it is applied later and the account stays "recording"
+                # for good (review 12-14).
+                self._pending_recording = self._pending_recording - {msg[1]}
             self._do(self.core.step(now, RecorderEnded(msg[1])), now)
         elif what == "reload":
             self._read_watchlist(now)

@@ -82,6 +82,13 @@ def test_nothing_to_record_is_not_a_crash(tmp_path, monkeypatch):
     r.record_found_live("42")  # returns: exit 0, the watcher rechecks
 
 
+def test_a_network_blip_in_the_recording_is_not_a_crash(tmp_path, monkeypatch):
+    """Review 12-14: a non-JSON room/info at the start counted as a recorder
+    death; the monitor called the same thing a recoverable error."""
+    r, _ = recorder(tmp_path, monkeypatch, raise_=ValueError("not JSON"))
+    r.record_found_live("42")  # returns: exit 0
+
+
 def test_a_crash_exits_1(monkeypatch, tmp_path):
     class Boom:
         def __init__(self, config):

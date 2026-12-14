@@ -171,17 +171,34 @@ class WatcherSupervisor(RecorderSupervisor):
         if w is None or self._eof:
             time.sleep(timeout)
             return
-        try:
-            if not w.poll(timeout):
-                return
-            while True:
-                self.handle_message(w.recv())
-                if not w.poll(0):
+        while True:
+            try:
+                if not w.poll(timeout):
                     return
-        except (EOFError, OSError):
-            # The watcher is gone; the next pass restarts it. Until then a
-            # closed pipe polls ready at once, so stop reading it.
-            self._eof = True
+                msg = w.recv()
+            except (EOFError, OSError):
+                # The watcher is gone; the next pass restarts it. Until then a
+                # closed pipe polls ready at once, so stop reading it.
+                self._eof = True
+                return
+            # 🚨 Apart from the pipe's own errors: an OSError in a handler read
+            # as EOF here once, and a healthy watcher went unread until its
+            # heartbeat timed out (review 12-14).
+            try:
+                self.handle_message(msg)
+            except Exception:
+                logger.error(f"[!] Could not handle {msg!r} from the watcher", exc_info=True)
+            timeout = 0
+
+    def _read_desired(self) -> list[str] | None:
+        """As the base class, and a ValueError (a non-UTF-8 byte) is no
+        instruction too: it escaped the pass and lost a start (review 12-14)."""
+        try:
+            return super()._read_desired()
+        except ValueError as e:
+            logger.warning(f"[!] Watch-list {self.watchlist_path} unreadable ({e}) — "
+                           "keeping the last good read")
+            return None
 
     def last_heartbeat(self) -> dict | None:
         return self._heartbeat
@@ -203,6 +220,17 @@ class WatcherSupervisor(RecorderSupervisor):
     # ── recorders ─────────────────────────────────────────────────────────────
 
     def _start_recorder(self, user, room_id, use_session) -> None:
+        """🚨 Every failure answers "ended": the watcher marked @user
+        recording when it sent the start, and without an answer it never
+        polls @user again (review 12-14: only a spawn failure answered)."""
+        try:
+            self._try_start_recorder(user, room_id, use_session)
+        except Exception:
+            logger.error(f"[!] Could not start a recorder for @{user}", exc_info=True)
+            if user not in self.workers:
+                self._send_watcher(("ended", user))
+
+    def _try_start_recorder(self, user, room_id, use_session) -> None:
         worker = self.workers.get(user)
         if worker is not None:
             if worker.is_alive():
@@ -221,12 +249,7 @@ class WatcherSupervisor(RecorderSupervisor):
             return
         logger.info(f"Starting recorder for @{user} (room {room_id}"
                     f"{', with the owner session' if use_session else ''})")
-        try:
-            self.workers[user] = self.spawn_recorder(user, room_id, use_session)
-        except Exception:
-            logger.error(f"[!] Could not start a recorder for @{user}", exc_info=True)
-            self._send_watcher(("ended", user))
-            return
+        self.workers[user] = self.spawn_recorder(user, room_id, use_session)
         self._spawned_at[user] = self._now()
 
     def _reap_recorder(self, user, worker, report=True) -> None:

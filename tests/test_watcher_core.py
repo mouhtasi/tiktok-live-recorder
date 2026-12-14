@@ -198,6 +198,20 @@ def test_one_refusal_pauses_then_one_probe_and_a_clean_probe_closes():
     assert calls(core.step(21.0, Tick()))
 
 
+def test_the_step_is_capped_so_a_long_block_cannot_overflow():
+    """Review 12-14: `pause_s * 2 ** step` overflows a float at step 1024
+    (~17 h of refused probes at the 60 s ceiling), and the saved step brought
+    the crash back at every restart."""
+    p = Params()
+    core = make({"h1": HOT}, now=0.0, params=p, saved=(10.0, 10**6))
+    assert core.step_n <= 30
+    now = core.next_wake(0.0)
+    (probe,) = calls(core.step(now, Tick()))
+    core.step(now, Answer(probe.call_id, "refused"))  # raised OverflowError before
+    assert core.paused_until - now == pytest.approx(p.ceiling_s)
+    assert core.step_n <= 30
+
+
 def test_a_refused_probe_doubles_up_to_the_ceiling():
     p = Params()
     core = make({f"h{i}": HOT for i in range(5)}, params=p)

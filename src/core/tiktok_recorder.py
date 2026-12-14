@@ -883,6 +883,12 @@ class TikTokRecorder:
             self.start_recording(self.user, room_id)
         except (UserLiveError, LiveNotFound) as ex:
             logger.info(f"@{self.user}: nothing recorded ({ex}); the watcher rechecks soon")
+        except Exception as ex:
+            # A network or JSON fault at the start or the end (the remux) is
+            # what monitor mode called a recoverable error: exit 0, not a
+            # death in the health file (review 12-14).
+            logger.error(f"@{self.user}: recording ended by an error ({ex!r}); "
+                         "the watcher rechecks soon", exc_info=True)
 
     def followers_mode(self):
         active_recordings = {}  # follower -> Thread

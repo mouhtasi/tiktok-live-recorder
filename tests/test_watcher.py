@@ -142,6 +142,14 @@ def test_garbled_breaker_file_loads_open_never_closed(tmp_path):
     assert load_breaker(p, now=100.0, wall=5.0, pause_s=10.0) == (110.0, 0)
 
 
+def test_breaker_file_with_an_overflowing_step_loads_open(tmp_path):
+    """Review 12-14: int(1e400) raised OverflowError out of start(), at every
+    restart, so no account was polled until someone deleted the file."""
+    p = tmp_path / "b.json"
+    p.write_text('{"v": 1, "paused_until_wall": 1.7e9, "step": 1e400}')
+    assert load_breaker(p, now=100.0, wall=5.0, pause_s=10.0) == (110.0, 0)
+
+
 def test_breaker_save_leaves_no_temp_file(tmp_path):
     p = tmp_path / "b.json"
     save_breaker(p, 10.0, 0, now=0.0, wall=0.0)
@@ -351,6 +359,23 @@ def test_unreadable_watchlist_keeps_the_accounts(tmp_path):
     clock.t += w.watchlist_s + 0.1
     w.pump(0.0)
     assert sorted(w.core.acc) == ["alice", "bob"]
+
+
+def test_ended_before_the_watchlist_loads_is_not_lost(tmp_path):
+    """Review 12-14: "recording" waits for the first watch-list; an "ended" in
+    that window was dropped, so the account stayed "recording" for good."""
+    clock = Clock()
+    lk = Lookup()
+    w, conn, wl = make(tmp_path, accounts="alice 5\n", lookup=lk, clock=clock)
+    wl.unlink()
+    w.start()
+    conn.incoming.put(("recording", ["alice"]))
+    conn.incoming.put(("ended", "alice"))
+    for _ in range(10):
+        w.pump(0.005)
+    wl.write_text("alice 5\n")
+    clock.t += w.watchlist_s + 0.1
+    assert pump_until(w, lambda: [c[0] for c in lk.calls] == ["alice"])
 
 
 def test_switch_lines_are_not_accounts(tmp_path):
