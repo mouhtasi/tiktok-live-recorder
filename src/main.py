@@ -88,6 +88,125 @@ def record_user(config):
         logger.error(f"Monitor for @{config.user} is exiting: {e}", exc_info=True)
 
 
+def run_watcher(conn, settings):
+    """The watcher process (tiktak §150): asks TikTok for every listed account,
+    paced, and tells the supervisor whom to record. `settings` is a plain dict,
+    so it crosses the forkserver."""
+    _die_with_parent()
+
+    from core.watcher import LiveLookup, Watcher
+    from core.watcher_core import Params
+    from utils.logger_manager import logger, use_worker_log_file
+
+    _set_proc_title(f"{PROC_TITLE_PREFIX} [watcher]")
+    use_worker_log_file("watcher", prefix="")
+    look_up = LiveLookup(
+        proxy=settings["proxy"],
+        cookies=settings["cookies"],
+        events_file=settings["events_file"],
+        session_cookies_path=settings["session_cookies"],
+    )
+    try:
+        Watcher(
+            params=Params(),
+            conn=conn,
+            look_up=look_up,
+            watchlist_path=settings["watchlist"],
+            breaker_path=settings["breaker_file"],
+            default_interval_min=settings["interval_min"],
+        ).run()
+    except Exception as e:
+        logger.error(f"The watcher is exiting: {e}", exc_info=True)
+        raise SystemExit(1)
+
+
+def record_live(config, room_id, use_session):
+    """One recorder process for one live the watcher found (tiktak §150).
+    Exit 0 after the live, or when there was nothing to record; 1 on a crash,
+    which the supervisor counts."""
+    _die_with_parent()
+
+    from core.tiktok_recorder import TikTokRecorder
+    from utils.logger_manager import logger, use_worker_log_file
+
+    _set_proc_title(f"{PROC_TITLE_PREFIX} [@{config.user}]")
+    use_worker_log_file(config.user)
+    try:
+        TikTokRecorder(config).record_found_live(room_id, use_session)
+    except Exception as e:
+        logger.error(f"Recorder for @{config.user} is exiting: {e}", exc_info=True)
+        raise SystemExit(1)
+
+
+def watcher_breaker_path(args):
+    """The saved breaker's file: -watcher-state, else beside the watch-list."""
+    if getattr(args, "watcher_state", None):
+        return os.path.abspath(args.watcher_state)
+    return os.path.join(os.path.dirname(os.path.abspath(args.watchlist)), "watcher-breaker.json")
+
+
+def run_watcher_supervised(args, mode, cookies):
+    """Watch-list mode with one watcher (tiktak §150, `-watcher`): the
+    supervisor owns the watcher and one recorder per live account."""
+    import signal
+    import threading
+
+    from core.watcher_supervisor import ProcessWatcher, WatcherSupervisor
+    from utils.logger_manager import logger
+
+    _preload_forkserver(logger)
+
+    reload_event = threading.Event()
+    signal.signal(signal.SIGHUP, lambda _signum, _frame: reload_event.set())
+
+    settings = {
+        "proxy": args.proxy,
+        "cookies": cookies,
+        "events_file": getattr(args, "events_file", None),
+        "session_cookies": getattr(args, "session_cookies", None),
+        "watchlist": os.path.abspath(args.watchlist),
+        "breaker_file": watcher_breaker_path(args),
+        "interval_min": args.automatic_interval,
+    }
+
+    def spawn_watcher():
+        return ProcessWatcher.start(run_watcher, (settings,),
+                                    name=f"{PROC_TITLE_PREFIX}[watcher]")
+
+    def spawn_recorder(username, room_id, use_session):
+        stop_event = multiprocessing.Event()
+        stop_now_event = multiprocessing.Event()
+        config = _build_config(args, mode, cookies, user=username)
+        config.stop_event = stop_event
+        config.stop_now_event = stop_now_event
+        deadline = multiprocessing.Value("d", 0.0)  # §94
+        config.deadline = deadline
+        proc = multiprocessing.Process(
+            target=record_live, args=(config, room_id, use_session),
+            name=f"{PROC_TITLE_PREFIX}[@{username}]",
+        )
+        proc.start()
+        return _Worker(username, proc, stop_event, stop_now_event, deadline)
+
+    supervisor = WatcherSupervisor(
+        watchlist_path=args.watchlist,
+        stop_now_path=args.stop_now_file,
+        spawn_watcher=spawn_watcher,
+        spawn_recorder=spawn_recorder,
+        health_path=getattr(args, "health_file", None),
+    )
+
+    logger.info(f"Supervising watch-list {args.watchlist} with one watcher (tiktak §150); "
+                f"breaker file {settings['breaker_file']}")
+    try:
+        supervisor.run_forever(reload_event=reload_event)
+    except KeyboardInterrupt:
+        print("\n[!] Ctrl-C detected — stopping the watcher; recorders finish their lives.")
+        supervisor.stop_all()
+        for worker in supervisor.workers.values():
+            worker.join(timeout=30)
+
+
 def _set_proc_title(title):
     try:
         from setproctitle import setproctitle
@@ -220,6 +339,10 @@ class _Worker:
     def is_alive(self):
         return self.proc.is_alive()
 
+    @property
+    def exitcode(self):
+        return self.proc.exitcode
+
     def blind_state(self):
         """The monitor's run of polls with no clean answer (§140); None when it
         is answering normally or reports nothing."""
@@ -318,7 +441,9 @@ def main():
         cookies = read_cookies()
 
         # run the recordings based on the parsed arguments
-        if args.watchlist:
+        if args.watchlist and args.watcher:
+            run_watcher_supervised(args, mode, cookies)
+        elif args.watchlist:
             run_supervised(args, mode, cookies)
         else:
             run_recordings(args, mode, cookies)

@@ -176,6 +176,30 @@ def parse_args():
     )
 
     parser.add_argument(
+        "-watcher",
+        dest="watcher",
+        action="store_true",
+        default=False,
+        help=(
+            "tiktak §150: one watcher process asks TikTok whether each listed "
+            "user is live (paced, with a breaker), and a recorder process runs "
+            "only during a live — in place of one monitor process per user. "
+            "Off: the monitors, as before. Requires -watchlist."
+        ),
+    )
+
+    parser.add_argument(
+        "-watcher-state",
+        dest="watcher_state",
+        default=None,
+        action="store",
+        help=(
+            "Path of the watcher's saved breaker (JSON). Default: "
+            "watcher-breaker.json beside the watch-list."
+        ),
+    )
+
+    parser.add_argument(
         "-no-update-check",
         dest="update_check",
         action="store_false",
@@ -213,6 +237,9 @@ def validate_and_parse_args():
 
     if args.stop_now_file and not args.watchlist:
         raise ArgsParseError("-stop-now-file requires -watchlist.")
+
+    if (args.watcher or args.watcher_state) and not args.watchlist:
+        raise ArgsParseError("-watcher and -watcher-state require -watchlist.")
 
     if args.mode in ["manual", "automatic"]:
         if not args.user and not args.room_id and not args.url and not args.watchlist:

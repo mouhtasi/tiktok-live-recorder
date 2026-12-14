@@ -105,7 +105,7 @@ class LoggerManager:
             self.logger.addHandler(file_handler)
 
 
-def use_worker_log_file(username, log_dir=None):
+def use_worker_log_file(username, log_dir=None, *, prefix="monitor-"):
     """Give this monitor process its own rotating log file.
 
     Every monitor is a separate OS process that inherits the parent's handlers,
@@ -133,7 +133,7 @@ def use_worker_log_file(username, log_dir=None):
     # Collapse anything that could traverse or escape before it becomes a name.
     safe = _UNSAFE_IN_FILENAME.sub("_", str(username))
     safe = _DOT_RUN.sub(".", safe).strip(".") or "unknown"
-    path = directory / f"monitor-{safe}.log"
+    path = directory / f"{prefix}{safe}.log"
 
     for handler in list(logger_.handlers):
         if isinstance(handler, RotatingFileHandler):

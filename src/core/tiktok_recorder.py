@@ -849,6 +849,41 @@ class TikTokRecorder:
 
         logger.info(f"Monitor for @{self.user} stopping as requested.")
 
+    def record_found_live(self, room_id, use_session=False):
+        """Record one live that the watcher found, then return (tiktak §150).
+
+        Watcher mode has no poll loop here: the watcher asks TikTok, this
+        process only records. The in-recording checks stay (room/info each
+        pass, §113's pause, §104's silence floor). A live that ended, or has no
+        stream URL, by the time this starts is no fault: it is logged and the
+        process exits; the watcher rechecks 2 min later.
+
+        `use_session`: the owner's session (§100's `cookies` row, or the
+        watcher's login-wall retry). The client has no proxy, as after
+        _setup(): a proxy is for the lookups only.
+        """
+        cookies = dict(self._base_cookies or {})
+        if use_session:
+            session = read_session_cookies(self._session_cookies_path)
+            if session:
+                cookies.update(session)
+                self._session_on = True
+            else:
+                logger.warning(
+                    f"[!] @{self.user} needs the owner's session, but "
+                    f"{self._session_cookies_path!r} has no TikTok cookies — "
+                    "recording anonymously"
+                )
+        self._cookies = cookies
+        self.tiktok = TikTokAPI(proxy=None, cookies=cookies,
+                                events_file=self._events_file, user=self.user)
+        self.room_id = room_id
+        self._promise(self.POLL_BUDGET_S)
+        try:
+            self.start_recording(self.user, room_id)
+        except (UserLiveError, LiveNotFound) as ex:
+            logger.info(f"@{self.user}: nothing recorded ({ex}); the watcher rechecks soon")
+
     def followers_mode(self):
         active_recordings = {}  # follower -> Thread
 
