@@ -394,6 +394,18 @@ def test_heartbeat_counts_accounts_and_recorders(tmp_path):
     assert hb["accounts"] == 2 and hb["recording"] == 1 and hb["ready"] is True
 
 
+def test_heartbeat_names_every_account_it_holds(tmp_path):
+    """tiktak §150: a count is not names. 202 of 202 with one account in and
+    one out of the list reads green, while the new one is never polled."""
+    w, conn, wl = make(tmp_path)
+    started(w, conn, recording=["bob"])
+    assert w.heartbeat()["watching"] == ["alice", "bob"]  # a recording one too
+    wl.write_text("alice 5\ncarol 5\n")
+    conn.incoming.put(("reload",))
+    assert pump_until(w, lambda: "carol" in w.core.acc)
+    assert w.heartbeat()["watching"] == ["alice", "carol"]
+
+
 def test_heartbeat_lists_blind_accounts_with_reason_and_start(tmp_path):
     clock = Clock()
     lk = Lookup({"alice": ("refused", False, None)})

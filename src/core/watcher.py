@@ -494,6 +494,11 @@ class Watcher:
             "ts": wall,
             "pid": os.getpid(),
             "accounts": len(core.acc),
+            # tiktak §150: the names, not only the count. tiktak compares them
+            # with its DB; at 202 of 202 a count cannot tell that one account
+            # left and another came in unpolled. Recording ones included: the
+            # watcher still holds them, and rechecks them when the recorder ends.
+            "watching": sorted(core.acc),
             "recording": sum(1 for a in core.acc.values() if a.recording),
             "ready": core.ready,
             "blind": sorted(blind, key=lambda b: b["since"]),

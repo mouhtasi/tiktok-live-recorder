@@ -381,6 +381,16 @@ class WatcherSupervisor(RecorderSupervisor):
             red.append("breaker")
         retry_in = (None if self._watcher_retry_at is None
                     else round(max(0.0, self._watcher_retry_at - now), 1))
+        # The names tiktak checks against its DB, by monitors_alive's rule: a
+        # stale or not-ready watcher covers nobody ([]). A heartbeat with no
+        # names (an older watcher) is unknown (None), never [] — that would
+        # read every account as a gap. One copy only: taken out of `heartbeat`.
+        watching = []
+        if ready:
+            names = hb.get("watching")
+            watching = sorted(map(str, names)) if isinstance(names, list) else None
+        if hb is not None:
+            hb = {k: v for k, v in hb.items() if k != "watching"}
         return {
             # The monitor-mode fields, with the watcher's meanings:
             "ts": self._wall(),
@@ -396,6 +406,7 @@ class WatcherSupervisor(RecorderSupervisor):
             "blind": list(hb.get("blind", [])) if hb else [],
             # New in watcher mode:
             "mode": "watcher",
+            "watching": watching,
             "recorders": sorted(u for u, r in self.workers.items() if r.is_alive()),
             "watcher": {
                 "alive": alive,

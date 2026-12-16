@@ -408,6 +408,33 @@ def test_a_watcher_that_never_got_ready_is_not_green(env):
     assert "not_ready" in env.health()["watcher"]["red"]
 
 
+def test_watching_names_come_from_a_ready_fresh_heartbeat_only(env):
+    """The names are what tiktak compares with the DB: the same rule as
+    monitors_alive, or a stale or not-ready watcher reads as covering them."""
+    env.sup.reconcile()
+    env.say(*heartbeat(watching=["alice", "bob"]))
+    env.sup.reconcile()
+    h = env.health()
+    assert h["watching"] == ["alice", "bob"]
+    assert "watching" not in h["watcher"]["heartbeat"]  # one copy in the file
+    env.say(*heartbeat(ready=False, watching=["alice", "bob"]))
+    env.sup.reconcile()
+    assert env.health()["watching"] == []
+    env.say(*heartbeat(watching=["alice", "bob"]))
+    env.clock.t += env.sup.heartbeat_timeout_s + 1
+    env.sup.reconcile()
+    assert env.health()["watching"] == []
+
+
+def test_watching_is_none_from_a_watcher_that_sends_no_names(env):
+    """An older watcher sends only the count: unknown, never an empty list
+    (an empty list would name nobody as covered: every account a gap)."""
+    env.sup.reconcile()
+    env.say(*heartbeat())
+    env.sup.reconcile()
+    assert env.health()["watching"] is None
+
+
 def test_blind_list_comes_from_the_heartbeat(env):
     env.sup.reconcile()
     b = [{"user": "bob", "polls": 4, "since": 1.0, "reason": "waf"}]
