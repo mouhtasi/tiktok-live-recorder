@@ -883,10 +883,13 @@ class TikTokRecorder:
             self.start_recording(self.user, room_id)
         except (UserLiveError, LiveNotFound) as ex:
             logger.info(f"@{self.user}: nothing recorded ({ex}); the watcher rechecks soon")
-        except Exception as ex:
-            # A network or JSON fault at the start or the end (the remux) is
-            # what monitor mode called a recoverable error: exit 0, not a
-            # death in the health file (review 12-14).
+        except (RequestException, HTTPException, ConnectionError, TimeoutError,
+                json.JSONDecodeError, TikTokRecorderError) as ex:
+            # A network fault or an odd answer from TikTok is what monitor mode
+            # called a recoverable error: exit 0, not a death in the health
+            # file (review 12-14). 🚨 Only these, never `Exception` and never
+            # OSError: a full disk lost every live with exit 0 and no crash
+            # counted (review 12-17). The rest exits 1 in main.record_live.
             logger.error(f"@{self.user}: recording ended by an error ({ex!r}); "
                          "the watcher rechecks soon", exc_info=True)
 

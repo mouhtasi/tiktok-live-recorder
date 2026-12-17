@@ -4,15 +4,19 @@ live the watcher found. Going back is "-watcher off + one restart", so both
 modes must parse and the default must stay the monitors.
 """
 
+import errno
+import json
 import sys
 import types
+from http.client import IncompleteRead
 
 import pytest
+import requests
 
 import main
 from core.tiktok_recorder import TikTokRecorder
 from utils.args_handler import validate_and_parse_args
-from utils.custom_exceptions import ArgsParseError, LiveNotFound
+from utils.custom_exceptions import ArgsParseError, LiveNotFound, TikTokRecorderError
 from utils.enums import Mode, TikTokError
 from utils.recorder_config import RecorderConfig
 
@@ -82,22 +86,31 @@ def test_nothing_to_record_is_not_a_crash(tmp_path, monkeypatch):
     r.record_found_live("42")  # returns: exit 0, the watcher rechecks
 
 
-def test_a_network_blip_in_the_recording_is_not_a_crash(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fault", [
+    json.JSONDecodeError("Expecting value", "", 0),     # a non-JSON room/info
+    requests.exceptions.ConnectionError("reset"),       # also an OSError
+    ConnectionResetError("reset"), TimeoutError("read"), IncompleteRead(b""),
+    TikTokRecorderError("an odd answer"),
+])
+def test_a_network_blip_in_the_recording_is_not_a_crash(tmp_path, monkeypatch, fault):
     """Review 12-14: a non-JSON room/info at the start counted as a recorder
     death; the monitor called the same thing a recoverable error."""
-    r, _ = recorder(tmp_path, monkeypatch, raise_=ValueError("not JSON"))
+    r, _ = recorder(tmp_path, monkeypatch, raise_=fault)
     r.record_found_live("42")  # returns: exit 0
 
 
-def test_a_crash_exits_1(monkeypatch, tmp_path):
-    class Boom:
-        def __init__(self, config):
-            pass
+@pytest.mark.parametrize("fault", [
+    OSError(errno.ENOSPC, "No space left on device"),
+    PermissionError(errno.EACCES, "Permission denied"),
+    AttributeError("a bug"),
+])
+def test_a_real_fault_exits_1_through_the_real_recorder(monkeypatch, tmp_path, fault):
+    """Review round 2, 12-17: the blip fix caught everything, so on a full disk
+    each live was lost with exit 0 and recorder_crashes_total stayed 0."""
+    def broken(self, user, room_id):
+        raise fault
 
-        def record_found_live(self, room_id, use_session):
-            raise RuntimeError("disk full")
-
-    monkeypatch.setattr("core.tiktok_recorder.TikTokRecorder", Boom)
+    monkeypatch.setattr(TikTokRecorder, "start_recording", broken)
     monkeypatch.setattr("utils.logger_manager.use_worker_log_file", lambda *a, **k: None)
     cfg = RecorderConfig(mode=Mode.AUTOMATIC, user="alice")
     with pytest.raises(SystemExit) as e:
