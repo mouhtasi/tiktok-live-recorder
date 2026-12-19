@@ -501,6 +501,18 @@ class TikTokAPI:
             f"{self.WEBCAST_URL}/webcast/room/info/?aid=1988&room_id={room_id}",
             "webcast/room/info",
         ).json()
+        try:
+            return self._live_url_from(data, user)
+        except (AttributeError, KeyError, TypeError, ValueError) as ex:
+            # Valid JSON of the wrong shape (a null "data", a list). Named here,
+            # where the answer is read, so that the same error types anywhere
+            # else stay what they are: a bug, counted as a crash.
+            raise TikTokRecorderError(
+                f"room/info gave an answer of an unknown shape: {ex!r}"
+            ) from ex
+
+    def _live_url_from(self, data, user: str = None) -> str | None:
+        """get_live_url()'s reading of one room/info answer."""
         self.last_room_created_at = (data.get("data") or {}).get("create_time")
 
         if "This account is private" in data:

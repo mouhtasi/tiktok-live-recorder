@@ -19,6 +19,7 @@ from utils.args_handler import validate_and_parse_args
 from utils.custom_exceptions import ArgsParseError, LiveNotFound, TikTokRecorderError
 from utils.enums import Mode, TikTokError
 from utils.recorder_config import RecorderConfig
+from utils.video_management import VideoManagement
 
 
 def parse(monkeypatch, *argv):
@@ -116,3 +117,72 @@ def test_a_real_fault_exits_1_through_the_real_recorder(monkeypatch, tmp_path, f
     with pytest.raises(SystemExit) as e:
         main.record_live(cfg, "42", False)
     assert e.value.code == 1
+
+
+# --- review round 3, 12-18: three ordinary events that exited 1 ----------------
+
+
+def record_live_for_real(monkeypatch):
+    """main.record_live with the real recorder; only the log file is faked."""
+    monkeypatch.setattr("utils.logger_manager.use_worker_log_file", lambda *a, **k: None)
+    main.record_live(RecorderConfig(mode=Mode.AUTOMATIC, user="alice"), "42", False)
+
+
+@pytest.mark.parametrize("name", ["ConnectionError", "Timeout", "SSLError"])
+def test_a_curl_cffi_network_fault_is_not_a_crash(monkeypatch, name):
+    """curl_cffi's errors derive from OSError, not from requests' class, so on
+    every host but Debian a reset connection counted as a recorder death."""
+    errors = pytest.importorskip("curl_cffi.requests.exceptions")
+    fault = getattr(errors, name)("reset")
+    assert not isinstance(fault, (requests.RequestException, ConnectionError, TimeoutError))
+
+    def blip(self, *a, **k):
+        raise fault
+
+    monkeypatch.setattr("http_utils.http_client.is_termux", lambda: False)
+    monkeypatch.setattr("core.tiktok_api.TikTokAPI._get", blip)
+    record_live_for_real(monkeypatch)  # returns: exit 0
+
+
+@pytest.mark.parametrize("body", [
+    {"status_code": 0, "data": None},
+    {"status_code": 0, "data": {"stream_url": None}},
+    {"status_code": 0, "data": {"stream_url": {"live_core_sdk_data": {"pull_data": {
+        "stream_data": "{}", "options": {"qualities": [{"name": "720p"}]}}}}}},
+    [],
+    None,
+])
+def test_an_odd_room_info_answer_is_not_a_crash(monkeypatch, body):
+    """Valid JSON of the wrong shape is TikTok's fault, not the recorder's."""
+    monkeypatch.setattr("core.tiktok_api.TikTokAPI._get",
+                        lambda self, *a, **k: types.SimpleNamespace(json=lambda: body))
+    record_live_for_real(monkeypatch)  # returns: exit 0
+
+
+def test_ingest_taking_the_raw_file_during_the_remux_is_not_a_crash(tmp_path):
+    """The sweep can unlink the capture while ffmpeg reads it. The mp4 is good;
+    the recorder's own removal then raised FileNotFoundError."""
+    raw = tmp_path / "TK_alice_flv.mp4"
+    raw.write_bytes(b"FLV")
+    fake = tmp_path / "ffmpeg"
+    fake.write_text('#!/bin/sh\nrm "$2"\n')  # argv: -i <capture> ...
+    fake.chmod(0o755)
+    VideoManagement.convert_flv_to_mp4(str(raw), ffmpeg_path=str(fake))
+    assert not raw.exists()
+
+
+def test_a_capture_that_cannot_be_removed_still_raises(tmp_path, monkeypatch):
+    """Only a file that is already gone is normal."""
+    raw = tmp_path / "TK_alice_flv.mp4"
+    raw.write_bytes(b"FLV")
+    fake = tmp_path / "ffmpeg"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+
+    def denied(*a, **k):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr("os.unlink", denied)
+    monkeypatch.setattr("os.remove", denied)
+    with pytest.raises(PermissionError):
+        VideoManagement.convert_flv_to_mp4(str(raw), ffmpeg_path=str(fake))

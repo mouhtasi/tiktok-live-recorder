@@ -1,8 +1,26 @@
+from http.client import HTTPException
+
 import requests
 
 from utils.enums import StatusCode
 from utils.logger_manager import logger
 from utils.utils import is_termux
+
+
+def network_errors() -> tuple:
+    """The base classes of every network fault an HttpClient can raise.
+
+    curl_cffi's derive from OSError, not from requests' RequestException, so a
+    catch of the latter alone misses them, and a catch of OSError also takes a
+    full disk. A function, not a constant: Debian never loads curl_cffi here,
+    and an `except` only evaluates this once there is a fault.
+    """
+    errors = (requests.RequestException, HTTPException, ConnectionError, TimeoutError)
+    if is_termux():
+        return errors
+    from curl_cffi.requests.exceptions import RequestException as CurlRequestException
+
+    return (*errors, CurlRequestException)
 
 
 class _TimedSession(requests.Session):
