@@ -119,7 +119,7 @@ def test_a_real_fault_exits_1_through_the_real_recorder(monkeypatch, tmp_path, f
     assert e.value.code == 1
 
 
-# --- review round 3, 12-18: three ordinary events that exited 1 ----------------
+# --- review rounds 3 and 4, 12-18: what is a crash, and what is not ------------
 
 
 def record_live_for_real(monkeypatch):
@@ -152,15 +152,19 @@ def test_a_curl_cffi_network_fault_is_not_a_crash(monkeypatch, name):
     [],
     None,
 ])
-def test_an_odd_room_info_answer_is_not_a_crash(monkeypatch, body):
-    """Valid JSON of the wrong shape is TikTok's fault, not the recorder's."""
+def test_an_odd_room_info_answer_is_counted_as_a_crash(monkeypatch, body):
+    """Review round 4, 12-18: as exit 0, a lasting change of room/info lost
+    every live with nothing to show it, because the watcher reads the account
+    as clean. One odd answer costs one count; a climbing count is the alarm."""
     monkeypatch.setattr("core.tiktok_api.TikTokAPI._get",
                         lambda self, *a, **k: types.SimpleNamespace(json=lambda: body))
-    record_live_for_real(monkeypatch)  # returns: exit 0
+    with pytest.raises(SystemExit) as e:
+        record_live_for_real(monkeypatch)
+    assert e.value.code == 1
 
 
-def test_ingest_taking_the_raw_file_during_the_remux_is_not_a_crash(tmp_path):
-    """The sweep can unlink the capture while ffmpeg reads it. The mp4 is good;
+def test_ingest_taking_the_raw_file_during_the_remux_is_not_a_crash(tmp_path, caplog):
+    """The sweep can unlink the capture while ffmpeg reads it;
     the recorder's own removal then raised FileNotFoundError."""
     raw = tmp_path / "TK_alice_flv.mp4"
     raw.write_bytes(b"FLV")
@@ -169,6 +173,9 @@ def test_ingest_taking_the_raw_file_during_the_remux_is_not_a_crash(tmp_path):
     fake.chmod(0o755)
     VideoManagement.convert_flv_to_mp4(str(raw), ffmpeg_path=str(fake))
     assert not raw.exists()
+    # The one sign that two conversions of this capture may have overlapped.
+    assert any(r.levelname == "WARNING" and "already taken" in r.getMessage()
+               for r in caplog.records)
 
 
 def test_a_capture_that_cannot_be_removed_still_raises(tmp_path, monkeypatch):

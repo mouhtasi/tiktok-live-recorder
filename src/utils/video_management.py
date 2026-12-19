@@ -65,7 +65,13 @@ class VideoManagement:
             )
             return
 
-        # Already gone is normal: tiktak's ingest can take a silent capture while
-        # ffmpeg reads it. Raising here counted a good recording as a crash.
-        Path(file).unlink(missing_ok=True)
+        try:
+            os.remove(file)
+        except FileNotFoundError:
+            # tiktak's ingest took a silent capture while ffmpeg read it. Not a
+            # crash, but both may have written the same .mp4, so leave a trace.
+            logger.warning(
+                f"{file} was already taken when its conversion ended — if ingest "
+                f"converted it at the same time, check {Path(output_file).name}."
+            )
         logger.info(f"Finished converting {Path(output_file).resolve()}\n")
