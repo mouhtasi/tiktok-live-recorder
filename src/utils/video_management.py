@@ -65,5 +65,7 @@ class VideoManagement:
             )
             return
 
-        os.remove(file)
+        # Already gone is normal: tiktak's ingest can take a silent capture while
+        # ffmpeg reads it. Raising here counted a good recording as a crash.
+        Path(file).unlink(missing_ok=True)
         logger.info(f"Finished converting {Path(output_file).resolve()}\n")

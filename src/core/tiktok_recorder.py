@@ -14,6 +14,7 @@ from core.supervisor import (
     read_watchlist_switches,
 )
 from core.tiktok_api import TikTokAPI
+from http_utils.http_client import network_errors
 from utils.logger_manager import logger
 from utils.recorder_config import RecorderConfig
 from utils.utils import read_session_cookies
@@ -883,13 +884,13 @@ class TikTokRecorder:
             self.start_recording(self.user, room_id)
         except (UserLiveError, LiveNotFound) as ex:
             logger.info(f"@{self.user}: nothing recorded ({ex}); the watcher rechecks soon")
-        except (RequestException, HTTPException, ConnectionError, TimeoutError,
-                json.JSONDecodeError, TikTokRecorderError) as ex:
-            # A network fault or an odd answer from TikTok is what monitor mode
-            # called a recoverable error: exit 0, not a death in the health
-            # file (review 12-14). 🚨 Only these, never `Exception` and never
-            # OSError: a full disk lost every live with exit 0 and no crash
-            # counted (review 12-17). The rest exits 1 in main.record_live.
+        except (*network_errors(), json.JSONDecodeError, TikTokRecorderError) as ex:
+            # A network fault or an odd answer from TikTok (get_live_url() names
+            # it TikTokRecorderError) is what monitor mode called a recoverable
+            # error: exit 0, not a death in the health file (review 12-14).
+            # 🚨 Only these, never `Exception` and never OSError: a full disk
+            # lost every live with exit 0 and no crash counted (review 12-17).
+            # The rest exits 1 in main.record_live.
             logger.error(f"@{self.user}: recording ended by an error ({ex!r}); "
                          "the watcher rechecks soon", exc_info=True)
 
