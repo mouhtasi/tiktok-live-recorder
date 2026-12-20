@@ -17,14 +17,16 @@ def _fake_ffmpeg(tmp_path, filter_does):
         + {"works": "",
            "refuses": 'case "$*" in *h264_mp4toannexb*) echo "Codec not supported" >&2; exit 1;; esac\n',
            "drops": 'case "$*" in *h264_mp4toannexb*) '
-                    'echo "Error applying bitstream filters to a packet" >&2;; esac\n'}[filter_does]
+                    'echo "Error applying bitstream filters to a packet" >&2;; esac\n',
+           "drops the cut end": 'case "$*" in *h264_mp4toannexb*) echo "corrupt input packet in stream 0" >&2; '
+                                'echo "Error applying bitstream filters to a packet" >&2;; esac\n'}[filter_does]
         + 'for a in "$@"; do case "$a" in *_flv.mp4) ;; *.mp4) echo mp4 > "$a";; esac; done\n'
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     return str(fake), log
 
 
-@pytest.mark.parametrize("filter_does, calls", [("works", 1), ("refuses", 2), ("drops", 2)])
+@pytest.mark.parametrize("filter_does, calls", [("works", 1), ("refuses", 2), ("drops", 2), ("drops the cut end", 1)])
 def test_the_headers_are_kept_and_no_picture_is_lost_for_them(tmp_path, filter_does, calls):
     raw = tmp_path / "TK_a_2026.12.19_11-46-16_flv.mp4"
     raw.write_bytes(b"FLV\x01")

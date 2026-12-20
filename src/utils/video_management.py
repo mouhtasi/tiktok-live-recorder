@@ -72,10 +72,15 @@ class VideoManagement:
                 # any other codec, so the plain copy is still tried.
                 # 🚨 The filter DROPS a damaged picture and ffmpeg still exits
                 # 0: then too the plain copy, which keeps every packet. Not
-                # -xerror: it also stops at a capture cut mid-tag.
+                # -xerror: it also stops at a capture cut mid-tag. The packet
+                # the file ENDS inside is dropped too ("corrupt input packet"),
+                # and is no loss: half a picture, against every header.
                 try:
-                    said = convert(**{"bsf:v": "h264_mp4toannexb"}) or b""
-                    kept = b"Error applying bitstream filters" not in said
+                    said = convert(**{
+                        "bsf:v": "h264_mp4toannexb", "loglevel": "repeat+warning",
+                    }) or b""
+                    kept = (said.count(b"Error applying bitstream filters")
+                            <= said.count(b"corrupt input packet"))
                 except ffmpeg.Error as e:
                     said, kept = e.stderr or b"", False
                 if not kept:
