@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from pathlib import Path
 
@@ -72,15 +73,21 @@ class VideoManagement:
                 # any other codec, so the plain copy is still tried.
                 # 🚨 The filter DROPS a damaged picture and ffmpeg still exits
                 # 0: then too the plain copy, which keeps every packet. Not
-                # -xerror: it also stops at a capture cut mid-tag. The packet
-                # the file ENDS inside is dropped too ("corrupt input packet"),
-                # and is no loss: half a picture, against every header.
+                # -xerror: it also stops at a capture cut mid-tag. The PICTURE
+                # the file ends inside is dropped too ("corrupt input packet"),
+                # and is no loss: half a picture, against every header. Only
+                # that one: a file that ends inside sound says it as well.
                 try:
                     said = convert(**{
-                        "bsf:v": "h264_mp4toannexb", "loglevel": "repeat+warning",
+                        "bsf:v": "h264_mp4toannexb", "loglevel": "repeat+info",
                     }) or b""
-                    kept = (said.count(b"Error applying bitstream filters")
-                            <= said.count(b"corrupt input packet"))
+                    video = re.search(rb"Stream #0:(\d+)[^\n]*: Video:", said)
+                    cut = video and re.search(
+                        rb"corrupt input packet in stream " + video[1] + rb"\b", said
+                    )
+                    kept = said.count(b"Error applying bitstream filters") <= (
+                        1 if cut else 0
+                    )
                 except ffmpeg.Error as e:
                     said, kept = e.stderr or b"", False
                 if not kept:
