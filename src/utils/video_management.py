@@ -56,9 +56,10 @@ class VideoManagement:
                 output_args["c:a"] = "copy"
 
             def convert(**more):
-                ffmpeg.input(file).output(output_file, **output_args, **more).run(
+                """What ffmpeg said on stderr."""
+                return ffmpeg.input(file).output(output_file, **output_args, **more).run(
                     quiet=True, cmd=ffmpeg_path or "ffmpeg"
-                )
+                )[1]
 
             if bitrate:
                 convert()
@@ -69,15 +70,18 @@ class VideoManagement:
                 # filter puts the newest header in front of every keyframe that
                 # has none. Here or never: the FLV is deleted below. It refuses
                 # any other codec, so the plain copy is still tried.
-                # 🚨 xerror: without it the filter DROPS a damaged picture and
-                # ffmpeg still exits 0. With it the plain copy takes over,
-                # which keeps every packet.
+                # 🚨 The filter DROPS a damaged picture and ffmpeg still exits
+                # 0: then too the plain copy, which keeps every packet. Not
+                # -xerror: it also stops at a capture cut mid-tag.
                 try:
-                    convert(**{"bsf:v": "h264_mp4toannexb", "xerror": None})
+                    said = convert(**{"bsf:v": "h264_mp4toannexb"}) or b""
+                    kept = b"Error applying bitstream filters" not in said
                 except ffmpeg.Error as e:
+                    said, kept = e.stderr or b"", False
+                if not kept:
                     logger.warning(
                         f"Converting {file} without its H.264 headers: "
-                        f"{(e.stderr or b'').decode(errors='replace').strip()[-200:]}"
+                        f"{said.decode(errors='replace').strip()[-200:]}"
                     )
                     convert()
 
