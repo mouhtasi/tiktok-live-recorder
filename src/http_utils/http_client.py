@@ -27,7 +27,7 @@ class _TimedSession(requests.Session):
     """A requests session with a default (connect, read) timeout.
 
     🚨 Plain requests has NO default timeout: a silent server holds the call
-    forever. On Debian, is_termux() is True (no ID_LIKE), so this is the
+    forever. Until 2026-12-23 is_termux() was True on Debian, so this was the
     session every monitor used on tiktak's prod. On 2026-12-11 tikrec.com went
     silent, calls hung up to 334 s, and §94's guard ended 99 monitors as stuck.
     A caller's own `timeout=` still wins (the live stream sets its own).
@@ -101,9 +101,13 @@ class HttpClient:
         self.req.headers.update(self.headers)
         self.req_stream.headers.update(self.headers)
 
-        if self.cookies is not None:
-            self.req.cookies.update(self.cookies)
-            self.req_stream.cookies.update(self.cookies)
+        # Cookies go out only with a login session. Without one there is
+        # nothing to gain, and cookies.json's `tt-target-idc` alone got the
+        # lookups refused (tiktak prod, 2026-12-23: 1 of 4 against 4 of 4).
+        cookies = self.cookies or {}
+        if cookies.get("sessionid") or cookies.get("sessionid_ss"):
+            self.req.cookies.update(cookies)
+            self.req_stream.cookies.update(cookies)
 
         self.check_proxy()
 

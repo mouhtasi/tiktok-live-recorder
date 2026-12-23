@@ -4,7 +4,7 @@ Every monitor request has a time limit, and a slow tikrec falls back fast.
 ## The failure (tiktak prod, 2026-12-11)
 
 tikrec.com stopped answering 04:25–04:42. Prod runs Debian, which has no
-``ID_LIKE``, so ``is_termux()`` is True there and the monitors use a plain
+``ID_LIKE``, so ``is_termux()`` was True there and the monitors used a plain
 ``requests`` session — which has no default timeout. tikrec calls hung for up
 to 334 s. A poll past its 600 s promise is "stuck" (§94), so the supervisor
 ended 99 monitors. When tikrec came back, the hung calls returned together and
@@ -98,7 +98,7 @@ def _client(monkeypatch, *, termux):
 @pytest.mark.parametrize(
     "termux, attr",
     [(True, "req"), (False, "req"), (False, "req_stream")],
-    ids=["requests-session (Debian prod)", "curl_cffi-session", "stream-session"],
+    ids=["requests-session (Termux)", "curl_cffi-session", "stream-session"],
 )
 def test_session_default_ends_a_silent_server(monkeypatch, server, termux, attr):
     monkeypatch.setattr(HttpClient, "DEFAULT_TIMEOUT", FAST, raising=False)

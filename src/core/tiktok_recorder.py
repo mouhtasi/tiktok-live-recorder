@@ -3,11 +3,9 @@ import os
 import random
 import time
 import zlib
-from http.client import HTTPException
 from pathlib import Path
 from threading import Thread
 
-from requests import RequestException
 
 from core.supervisor import (
     BLIND_ERROR, BLIND_LOGIN_REQUIRED, BLIND_NO_ANSWER, BLIND_WAF, read_watchlist_entries,
@@ -952,7 +950,7 @@ class TikTokRecorder:
                 )
                 time.sleep(self.automatic_interval * TimeOut.ONE_MINUTE)
 
-            except (ConnectionError, RequestException, HTTPException):
+            except network_errors():
                 logger.error(Error.CONNECTION_CLOSED_AUTOMATIC)
                 time.sleep(TimeOut.CONNECTION_CLOSED * TimeOut.ONE_MINUTE)
 
@@ -1135,7 +1133,9 @@ class TikTokRecorder:
                         logger.error(Error.CONNECTION_CLOSED_AUTOMATIC)
                         time.sleep(TimeOut.CONNECTION_CLOSED * TimeOut.ONE_MINUTE)
 
-                except (RequestException, HTTPException) as ex:
+                # Both clients' errors: curl_cffi's are not RequestException,
+                # and in the catch-all below they would end the recording.
+                except network_errors() as ex:
                     pass_error = type(ex).__name__
                     logger.warning(f"Network hiccup, retrying: {ex}")
                     time.sleep(2)

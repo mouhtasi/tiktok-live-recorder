@@ -12,8 +12,11 @@ both, so the parameters the simulator picks are the ones prod runs.
 The eight rules (tiktak `docs/recorder-liveness.md` §150, "The plan"):
 
 1. Due = last attempt + interval. A refused call (an IP-wide block) keeps its
-   old due time, so the account goes first after the pause. Any other failure:
-   the normal interval. Lateness runs from the last *attempt*, not the last
+   old due time, so the account goes first after the pause. A refused *probe*
+   waits its interval instead if another account is due: TikTok also refuses
+   single accounts, and one at the front of the queue was every probe, so the
+   breaker never closed (prod 12-22, 30 h). Any other failure: the normal
+   interval. Lateness runs from the last *attempt*, not the last
    clean answer: an always-failing account would otherwise hog the queue.
 2. Order: class (urgent, hot, cold), then the most overdue. EDF inside a
    class; fixed priority between classes, so overload makes cold late, never
@@ -383,11 +386,18 @@ class Core:
         if a is None or a is not f.acct:
             return out  # removed, or removed and added back: not this call's
         a.in_flight = False
-        if o == "refused":  # rule 1: keep the old due time
+        if o == "refused":
+            # rule 1: the old due time, except for a probe that others are
+            # waiting behind (see the header)
+            due = f.due
+            if f.probe:
+                waiting = self._earliest_due()  # this account is not queued
+                if waiting is not None and waiting <= now:
+                    due = f.emitted + a.interval
             if f.task == "regular":
-                self._push_regular(f.account, f.due)
+                self._push_regular(f.account, due)
             else:
-                self._push_urgent(f.account, f.due, f.task)
+                self._push_urgent(f.account, due, f.task)
             return out
         next_due = f.emitted + a.interval
         if o in ("error", "tikrec_fail"):
