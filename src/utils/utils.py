@@ -53,13 +53,13 @@ def is_termux() -> bool:
     """
     Checks if the script is running in Termux.
 
+    🚨 Not "Linux with no ID_LIKE": Debian has none, so tiktak's prod used plain
+    `requests` until TikTok refused it (2026-12-22).
+
     Returns:
         bool: True if running in Termux, False otherwise.
     """
-    import distro
-    import platform
-
-    return platform.system().lower() == "linux" and distro.like() == ""
+    return "TERMUX_VERSION" in os.environ or "com.termux" in os.environ.get("PREFIX", "")
 
 
 def is_windows() -> bool:
