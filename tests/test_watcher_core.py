@@ -9,7 +9,9 @@ wrong in the parameters the simulator picks and in prod.
 🚨 Failure modes pinned here, each one a mistake made or argued in the plan's
 seven review rounds (tiktak `docs/recorder-liveness.md` §150):
 - a refused account rescheduled a full interval out (it must go first after
-  the pause: rule 1), or lateness counted from the last *clean* answer (an
+  the pause: rule 1), except a refused probe with others due, which must be (one
+  account that TikTok always refuses was every probe, and the fleet went
+  blind); or lateness counted from the last *clean* answer (an
   always-failing account then hogs the queue);
 - cold accounts served before overdue hot ones (rule 2: fixed priority);
 - every refusal of the up-to-4 calls in flight doubling the pause (only the
@@ -134,6 +136,40 @@ def test_a_refused_account_keeps_its_due_time_and_goes_first_after_the_pause():
     probe = run_until(core, 3.0, 40.0)
     assert probe[0][1].account == "h1" and probe[0][1].probe
     assert probe[0][0] == pytest.approx(13.0)
+
+
+@pytest.mark.parametrize("refused", ["h1", "c1"])
+def test_one_always_refused_account_does_not_stop_the_others(refused):
+    # Prod 12-22: a refused probe kept its due time, so it was the next probe
+    # too. One account TikTok refused every time held the breaker open for
+    # 30 h and nobody else was polled. "c1" is alone in its class; "h1" is in
+    # the class that goes first.
+    accounts = {"h1": HOT, "c1": COLD, "c2": COLD}
+
+    def answer(c):
+        return Answer(c.call_id, "refused" if c.account == refused else "no_room")
+
+    core = make(accounts)
+    got = run_until(core, 0.0, 7200.0, answer)
+    n = {a: sum(c.account == a for _, c in got) for a in accounts}
+    for name in set(accounts) - {refused}:
+        assert n[name] >= 7200.0 / accounts[name] - 1, n
+    assert core.blind(7200.0) == [refused]
+
+
+def test_a_refused_urgent_probe_goes_to_the_back_too():
+    # The urgent class goes before every other: a recheck refused each time
+    # would be every probe.
+    core = make({"h1": HOT, "h2": HOT})
+    (c,) = calls(core.step(2.5, Tick()))
+    core.step(2.5, Answer(c.call_id, "room", live=True, room_id="r"))
+    core.step(10.0, RecorderEnded(c.account))
+
+    def answer(call):
+        return Answer(call.call_id, "refused" if call.account == "h1" else "no_room")
+
+    got = run_until(core, 10.0, 3000.0, answer)
+    assert sum(call.account == "h2" for _, call in got) >= 9
 
 
 def test_another_failure_waits_the_normal_interval():
@@ -421,7 +457,7 @@ def test_a_new_interval_applies_from_the_next_read_and_removal_drops_the_account
 def test_blind_lists_accounts_with_no_clean_answer_in_three_intervals():
     core = make({"h1": HOT, "h2": HOT})
 
-    # "error", not "refused": a refusal is IP-wide, never one account's.
+    # "error", not "refused": a refusal also pauses everyone else.
     def answer(c):
         return Answer(c.call_id, "error" if c.account == "h2" else "no_room")
 
